@@ -1,6 +1,6 @@
 [package]
 name = "gjsoftware-backend"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 description = "GJSoftware Hospital Pharmacy & Closed-Loop Drug Tracking API"
@@ -15,4 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 thiserror = "2"
 sha2 = "0.10"
+hmac = "0.12"
 hex = "0.4"
+base64 = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }

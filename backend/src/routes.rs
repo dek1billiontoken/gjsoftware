@@ -1,34 +1,47 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex};
 
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
+    auth::{issue_token, require_roles, verify_token, AuthUser, UserRole},
+    db::PharmacyDb,
     error::{AppError, AppResult},
     models::{
-        AdvanceActionRequest, AuditLogEntry, CreateDrugRequest, CreatePrescriptionRequest,
-        CreateTransferRequest, DashboardSummary, DrugLot, DrugMaster, PackageTier, Prescription,
-        RecallReport, ReceiveLotRequest, WardTransfer,
+        AdvanceActionRequest, BarcodeLookupResult, ComplianceReport, CreateDrugRequest,
+        CreatePrescriptionRequest, CreateTransferRequest, DashboardSummary, DrugLot, DrugMaster,
+        LoginRequest, LoginResponse, PackageTier, Prescription, QuarantineRequest, RecallReport,
+        ReceiveLotRequest, WardTransfer,
     },
-    store::PharmacyStore,
 };
 
-pub type SharedState = Arc<RwLock<PharmacyStore>>;
-
-fn read_store(state: &SharedState) -> AppResult<std::sync::RwLockReadGuard<'_, PharmacyStore>> {
-    state
-        .read()
-        .map_err(|_| AppError::Storage("store read lock poisoned".to_string()))
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Arc<Mutex<PharmacyDb>>,
+    pub jwt_secret: Arc<String>,
 }
 
-fn write_store(state: &SharedState) -> AppResult<std::sync::RwLockWriteGuard<'_, PharmacyStore>> {
+fn lock_db(state: &AppState) -> AppResult<std::sync::MutexGuard<'_, PharmacyDb>> {
     state
-        .write()
-        .map_err(|_| AppError::Storage("store write lock poisoned".to_string()))
+        .db
+        .lock()
+        .map_err(|_| AppError::Database("database lock poisoned".into()))
+}
+
+fn extract_user(headers: &HeaderMap, state: &AppState) -> AppResult<AuthUser> {
+    let header_val = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Unauthorized("missing Authorization Bearer token".into()))?;
+    let token = header_val
+        .strip_prefix("Bearer ")
+        .ok_or_else(|| AppError::Unauthorized("invalid Authorization scheme".into()))?;
+    verify_token(token.trim(), &state.jwt_secret)
 }
 
 pub async fn health() -> Json<Value> {
@@ -36,108 +49,221 @@ pub async fn health() -> Json<Value> {
         "service": "GJSoftware Hospital Pharmacy API",
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+        "storage": "sqlite-wal"
     }))
 }
 
-pub async fn get_dashboard(State(state): State<SharedState>) -> AppResult<Json<DashboardSummary>> {
-    let store = read_store(&state)?;
-    Ok(Json(store.dashboard()))
+pub async fn login(
+    State(state): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> AppResult<Json<LoginResponse>> {
+    let user = {
+        let db = lock_db(&state)?;
+        db.authenticate(&req.username, &req.password)?
+    };
+    let token = issue_token(&user, &state.jwt_secret)?;
+    Ok(Json(LoginResponse { token, user }))
 }
 
-pub async fn list_drugs(State(state): State<SharedState>) -> AppResult<Json<Vec<DrugMaster>>> {
-    let store = read_store(&state)?;
-    Ok(Json(store.snapshot.drugs.clone()))
+pub async fn me(headers: HeaderMap, State(state): State<AppState>) -> AppResult<Json<AuthUser>> {
+    Ok(Json(extract_user(&headers, &state)?))
+}
+
+pub async fn get_dashboard(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<DashboardSummary>> {
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.dashboard()?))
+}
+
+pub async fn list_drugs(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<DrugMaster>>> {
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.list_drugs()?))
 }
 
 pub async fn create_drug(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Json(req): Json<CreateDrugRequest>,
 ) -> AppResult<Json<DrugMaster>> {
-    let mut store = write_store(&state)?;
-    Ok(Json(store.create_drug(req)?))
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin, UserRole::Pharmacist])?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.create_drug(req, &user.full_name)?))
 }
 
-pub async fn list_lots(State(state): State<SharedState>) -> AppResult<Json<Vec<DrugLot>>> {
-    let store = read_store(&state)?;
-    let mut lots = store.snapshot.lots.clone();
-    lots.sort_by_key(|lot| lot.expiry_date);
-    Ok(Json(lots))
+pub async fn list_lots(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<DrugLot>>> {
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.list_lots()?))
 }
 
 pub async fn receive_lot(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Json(req): Json<ReceiveLotRequest>,
 ) -> AppResult<Json<DrugLot>> {
-    let mut store = write_store(&state)?;
-    Ok(Json(store.receive_lot(req)?))
+    let user = extract_user(&headers, &state)?;
+    require_roles(
+        &user,
+        &[UserRole::Admin, UserRole::Pharmacist, UserRole::Storekeeper],
+    )?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.receive_lot(req, &user.full_name)?))
+}
+
+pub async fn scan_barcode(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(code): Path<String>,
+) -> AppResult<Json<BarcodeLookupResult>> {
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.scan_barcode(&code)?))
 }
 
 pub async fn recall_trace(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Path(lot_number): Path<String>,
 ) -> AppResult<Json<RecallReport>> {
-    let store = read_store(&state)?;
-    Ok(Json(store.recall_trace(&lot_number)))
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.recall_trace(&lot_number)?))
 }
 
-pub async fn list_transfers(State(state): State<SharedState>) -> AppResult<Json<Vec<WardTransfer>>> {
-    let store = read_store(&state)?;
-    Ok(Json(store.snapshot.transfers.clone()))
+pub async fn quarantine_recall(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(lot_number): Path<String>,
+    Json(req): Json<QuarantineRequest>,
+) -> AppResult<Json<RecallReport>> {
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin, UserRole::Pharmacist])?;
+    let mut db = lock_db(&state)?;
+    Ok(Json(db.quarantine_recall(&lot_number, &req.reason, &user.full_name)?))
+}
+
+pub async fn list_transfers(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<WardTransfer>>> {
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.list_transfers()?))
 }
 
 pub async fn create_transfer(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Json(req): Json<CreateTransferRequest>,
 ) -> AppResult<Json<WardTransfer>> {
-    let mut store = write_store(&state)?;
-    Ok(Json(store.create_transfer(req)?))
+    let user = extract_user(&headers, &state)?;
+    require_roles(
+        &user,
+        &[
+            UserRole::Admin,
+            UserRole::Pharmacist,
+            UserRole::Nurse,
+            UserRole::Storekeeper,
+        ],
+    )?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.create_transfer(req, &user.full_name)?))
 }
 
 pub async fn advance_transfer(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(req): Json<AdvanceActionRequest>,
 ) -> AppResult<Json<WardTransfer>> {
-    let mut store = write_store(&state)?;
-    Ok(Json(store.advance_transfer(id, req)?))
+    let user = extract_user(&headers, &state)?;
+    require_roles(
+        &user,
+        &[
+            UserRole::Admin,
+            UserRole::Pharmacist,
+            UserRole::Nurse,
+            UserRole::Storekeeper,
+        ],
+    )?;
+    let mut db = lock_db(&state)?;
+    Ok(Json(db.advance_transfer(id, &user.full_name, req.co_signer.as_deref())?))
 }
 
 pub async fn list_prescriptions(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
 ) -> AppResult<Json<Vec<Prescription>>> {
-    let store = read_store(&state)?;
-    Ok(Json(store.snapshot.prescriptions.clone()))
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.list_prescriptions()?))
 }
 
 pub async fn create_prescription(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Json(req): Json<CreatePrescriptionRequest>,
 ) -> AppResult<Json<Prescription>> {
-    let mut store = write_store(&state)?;
-    Ok(Json(store.create_prescription(req)?))
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin, UserRole::Doctor, UserRole::Pharmacist])?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.create_prescription(req, &user.full_name)?))
 }
 
 pub async fn advance_prescription(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
     Path(id): Path<Uuid>,
     Json(req): Json<AdvanceActionRequest>,
 ) -> AppResult<Json<Prescription>> {
-    let mut store = write_store(&state)?;
-    Ok(Json(store.advance_prescription(id, req)?))
+    let user = extract_user(&headers, &state)?;
+    require_roles(
+        &user,
+        &[
+            UserRole::Admin,
+            UserRole::Pharmacist,
+            UserRole::Nurse,
+            UserRole::Storekeeper,
+        ],
+    )?;
+    let mut db = lock_db(&state)?;
+    Ok(Json(db.advance_prescription(id, &user.full_name, req.co_signer.as_deref())?))
+}
+
+pub async fn compliance_report(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<ComplianceReport>> {
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.compliance_report()?))
 }
 
 pub async fn list_audit_logs(
-    State(state): State<SharedState>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
 ) -> AppResult<Json<Value>> {
-    let store = read_store(&state)?;
-    let logs: Vec<AuditLogEntry> = store.snapshot.audit_logs.iter().rev().cloned().collect();
+    let _user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    let (chain_valid, entries) = db.list_audit_logs()?;
     Ok(Json(json!({
-        "chain_valid": store.verify_audit_chain(),
-        "entries": logs
+        "chain_valid": chain_valid,
+        "entries": entries
     })))
 }
 
-pub async fn list_packages(State(state): State<SharedState>) -> AppResult<Json<Vec<PackageTier>>> {
-    let store = read_store(&state)?;
-    Ok(Json(store.packages.clone()))
+pub async fn list_packages(State(state): State<AppState>) -> AppResult<Json<Vec<PackageTier>>> {
+    let db = lock_db(&state)?;
+    Ok(Json(db.packages.clone()))
 }

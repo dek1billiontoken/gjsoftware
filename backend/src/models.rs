@@ -2,12 +2,32 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::auth::AuthUser;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlledSchedule {
     None,
     NarcoticYs2,
     PsychotropicWj2,
+}
+
+impl ControlledSchedule {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NarcoticYs2 => "narcotic_ys2",
+            Self::PsychotropicWj2 => "psychotropic_wj2",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "narcotic_ys2" => Self::NarcoticYs2,
+            "psychotropic_wj2" => Self::PsychotropicWj2,
+            _ => Self::None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,6 +37,26 @@ pub enum LotStatus {
     Quarantined,
     Recalled,
     Depleted,
+}
+
+impl LotStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Quarantined => "quarantined",
+            Self::Recalled => "recalled",
+            Self::Depleted => "depleted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "quarantined" => Self::Quarantined,
+            "recalled" => Self::Recalled,
+            "depleted" => Self::Depleted,
+            _ => Self::Active,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,6 +70,26 @@ pub enum TransferStatus {
 }
 
 impl TransferStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Approved => "approved",
+            Self::Picking => "picking",
+            Self::InTransit => "in_transit",
+            Self::Received => "received",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "approved" => Self::Approved,
+            "picking" => Self::Picking,
+            "in_transit" => Self::InTransit,
+            "received" => Self::Received,
+            _ => Self::Requested,
+        }
+    }
+
     pub fn next(&self) -> Option<Self> {
         match self {
             Self::Requested => Some(Self::Approved),
@@ -52,6 +112,26 @@ pub enum RxStatus {
 }
 
 impl RxStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ordered => "ordered",
+            Self::Verified => "verified",
+            Self::Packed => "packed",
+            Self::Dispensed => "dispensed",
+            Self::Administered => "administered",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "verified" => Self::Verified,
+            "packed" => Self::Packed,
+            "dispensed" => Self::Dispensed,
+            "administered" => Self::Administered,
+            _ => Self::Ordered,
+        }
+    }
+
     pub fn next(&self) -> Option<Self> {
         match self {
             Self::Ordered => Some(Self::Verified),
@@ -191,6 +271,7 @@ pub struct PackageTier {
 pub struct DashboardSummary {
     pub total_drugs: usize,
     pub total_stock_units: u32,
+    pub total_inventory_value_thb: f64,
     pub near_expiry_90d: usize,
     pub near_expiry_30d: usize,
     pub low_stock_drugs: usize,
@@ -243,6 +324,62 @@ pub struct RecallPatientExposure {
     pub status: RxStatus,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BarcodeLookupResult {
+    pub matched_by: String,
+    pub drug: DrugMaster,
+    pub matched_lot: Option<DrugLot>,
+    pub active_lots: Vec<DrugLot>,
+    pub total_on_hand: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReorderSuggestion {
+    pub drug_id: Uuid,
+    pub code_24: String,
+    pub drug_name: String,
+    pub on_hand: u32,
+    pub min_stock: u32,
+    pub max_stock: u32,
+    pub suggested_order_qty: u32,
+    pub estimated_cost_thb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlledDispenseRecord {
+    pub rx_no: String,
+    pub patient_hn: String,
+    pub patient_name: String,
+    pub drug_name: String,
+    pub schedule: ControlledSchedule,
+    pub lot_number: Option<String>,
+    pub quantity: u32,
+    pub dispensed_by: Option<String>,
+    pub co_signer: Option<String>,
+    pub status: RxStatus,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComplianceReport {
+    pub generated_at: DateTime<Utc>,
+    pub total_inventory_value_thb: f64,
+    pub reorder_suggestions: Vec<ReorderSuggestion>,
+    pub controlled_dispense_log: Vec<ControlledDispenseRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LoginResponse {
+    pub token: String,
+    pub user: AuthUser,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateDrugRequest {
     pub code_24: String,
@@ -281,7 +418,6 @@ pub struct ReceiveLotRequest {
     pub expiry_date: NaiveDate,
     pub qty_on_hand: u32,
     pub unit_barcode: String,
-    pub actor: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -290,13 +426,16 @@ pub struct CreateTransferRequest {
     pub to_location: String,
     pub drug_id: Uuid,
     pub quantity: u32,
-    pub requested_by: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AdvanceActionRequest {
-    pub actor: String,
     pub co_signer: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuarantineRequest {
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -315,6 +454,5 @@ pub struct CreatePrescriptionRequest {
     pub coverage_scheme: String,
     #[serde(default)]
     pub allergies: Vec<String>,
-    pub prescribed_by: String,
     pub items: Vec<CreatePrescriptionItemInput>,
 }
