@@ -6,6 +6,7 @@ import {
   ArrowLeftRight,
   Building2,
   ClipboardList,
+  ExternalLink,
   Globe,
   MapPin,
   Package,
@@ -24,8 +25,20 @@ import type {
   WardTransfer,
 } from "../types";
 
-type MapMode = "geo" | "floor";
+type MapMode = "geo" | "patients" | "floor";
 type MapFilter = "all" | "alert" | "controlled" | "transfer" | "patients";
+
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 interface LocationMeta {
   code: string;
@@ -363,9 +376,9 @@ export function DrugMapView({
     [locations]
   );
 
-  // Render Leaflet Geographic Map when mode === "geo"
+  // Render Leaflet Geographic Map when mode === "geo" or mode === "patients"
   useEffect(() => {
-    if (mode !== "geo" || !mapContainerRef.current) return;
+    if ((mode !== "geo" && mode !== "patients") || !mapContainerRef.current) return;
 
     if (leafletMapRef.current) {
       leafletMapRef.current.remove();
@@ -374,7 +387,7 @@ export function DrugMapView({
 
     const map = L.map(mapContainerRef.current, {
       center: [13.7672, 100.5402],
-      zoom: 15,
+      zoom: 14,
       zoomControl: true,
     });
     leafletMapRef.current = map;
@@ -384,64 +397,90 @@ export function DrugMapView({
       maxZoom: 19,
     }).addTo(map);
 
-    // Draw transfer polylines
-    for (const t of transfers) {
-      const from = locationByCode.get(t.from_location);
-      const to = locationByCode.get(t.to_location);
-      if (!from || !to) continue;
-      const isDone = t.status === "received";
-      const line = L.polyline(
-        [
-          [from.meta.lat, from.meta.lng],
-          [to.meta.lat, to.meta.lng],
-        ],
-        {
-          color: isDone ? "#047857" : "#0c7c72",
-          weight: isDone ? 2 : 3.5,
-          dashArray: isDone ? undefined : "8 8",
-          opacity: isDone ? 0.5 : 0.9,
-        }
-      ).addTo(map);
-      line.bindTooltip(
-        `${t.transfer_no}: ${t.drug_name} × ${t.quantity} (${TRANSFER_STATUS_TH[t.status]})`,
-        { sticky: true }
-      );
-    }
-
-    // Draw custom markers for filtered locations
     const bounds: L.LatLngExpression[] = [];
-    for (const loc of filteredLocations) {
-      const isSelected = selected?.meta.code === loc.meta.code;
-      const color =
-        loc.severity === "critical"
-          ? "#c81e1e"
-          : loc.severity === "warn"
-            ? "#b45309"
-            : "#0c7c72";
 
-      const icon = L.divIcon({
-        className: "gj-map-pin-wrap",
-        html: `
-          <div class="gj-map-pin ${isSelected ? "selected" : ""}" style="--pin-color:${color}">
-            <span class="gj-map-pin-dot"></span>
-            <span class="gj-map-pin-code">${loc.meta.code}</span>
-            <span class="gj-map-pin-qty">${loc.totalQty.toLocaleString()}</span>
-          </div>
-        `,
-        iconSize: [120, 32],
-        iconAnchor: [60, 16],
-      });
+    if (mode === "geo") {
+      // Draw transfer polylines
+      for (const t of transfers) {
+        const from = locationByCode.get(t.from_location);
+        const to = locationByCode.get(t.to_location);
+        if (!from || !to) continue;
+        const isDone = t.status === "received";
+        const line = L.polyline(
+          [
+            [from.meta.lat, from.meta.lng],
+            [to.meta.lat, to.meta.lng],
+          ],
+          {
+            color: isDone ? "#047857" : "#0c7c72",
+            weight: isDone ? 2 : 3.5,
+            dashArray: isDone ? undefined : "8 8",
+            opacity: isDone ? 0.5 : 0.9,
+          }
+        ).addTo(map);
+        line.bindTooltip(
+          `${t.transfer_no}: ${t.drug_name} × ${t.quantity} (${TRANSFER_STATUS_TH[t.status]})`,
+          { sticky: true }
+        );
+      }
 
-      const marker = L.marker([loc.meta.lat, loc.meta.lng], { icon }).addTo(map);
-      marker.on("click", () => {
-        setSelectedPatientHn(null);
-        setSelectedCode(loc.meta.code);
-      });
-      marker.bindTooltip(
-        `<strong>${loc.meta.name}</strong><br/>สต็อก: ${loc.totalQty.toLocaleString()} หน่วย • ${loc.lots.length} Lot`,
-        { direction: "top", offset: [0, -14] }
-      );
-      bounds.push([loc.meta.lat, loc.meta.lng]);
+      // Draw custom markers for filtered hospital locations
+      for (const loc of filteredLocations) {
+        const isSelected = !selectedPatientHn && selected?.meta.code === loc.meta.code;
+        const color =
+          loc.severity === "critical"
+            ? "#c81e1e"
+            : loc.severity === "warn"
+              ? "#b45309"
+              : "#0c7c72";
+
+        const icon = L.divIcon({
+          className: "gj-map-pin-wrap",
+          html: `
+            <div class="gj-map-pin ${isSelected ? "selected" : ""}" style="--pin-color:${color}">
+              <span class="gj-map-pin-dot"></span>
+              <span class="gj-map-pin-code">${loc.meta.code}</span>
+              <span class="gj-map-pin-qty">${loc.totalQty.toLocaleString()}</span>
+            </div>
+          `,
+          iconSize: [120, 32],
+          iconAnchor: [60, 16],
+        });
+
+        const marker = L.marker([loc.meta.lat, loc.meta.lng], { icon }).addTo(map);
+        marker.on("click", () => {
+          setSelectedPatientHn(null);
+          setSelectedCode(loc.meta.code);
+        });
+        marker.bindTooltip(
+          `<strong>${loc.meta.name}</strong><br/>สต็อก: ${loc.totalQty.toLocaleString()} หน่วย • ${loc.lots.length} Lot`,
+          { direction: "top", offset: [0, -14] }
+        );
+        bounds.push([loc.meta.lat, loc.meta.lng]);
+      }
+    } else {
+      // Patient Tracking Mode: show only Hospital OPD Hub pin
+      const hub = locationByCode.get("OPD-ROOM-1") ?? locationByCode.get("MAIN-PHARM");
+      if (hub) {
+        const hubIcon = L.divIcon({
+          className: "gj-map-pin-wrap",
+          html: `
+            <div class="gj-map-pin" style="--pin-color:#0c7c72">
+              <span class="gj-map-pin-dot"></span>
+              <span class="gj-map-pin-code">รพ. / ห้องจ่ายยา OPD</span>
+            </div>
+          `,
+          iconSize: [150, 32],
+          iconAnchor: [75, 16],
+        });
+        L.marker([hub.meta.lat, hub.meta.lng], { icon: hubIcon })
+          .addTo(map)
+          .on("click", () => {
+            setSelectedPatientHn(null);
+            setSelectedCode(hub.meta.code);
+          });
+        bounds.push([hub.meta.lat, hub.meta.lng]);
+      }
     }
 
     // Draw consented patient GPS pins & delivery line from OPD-ROOM-1
@@ -449,7 +488,8 @@ export function DrugMapView({
     for (const pt of trackedPatients) {
       if (pt.latitude === null || pt.longitude === null) continue;
       if (opdLoc) {
-        L.polyline(
+        const dist = haversineKm(opdLoc.meta.lat, opdLoc.meta.lng, pt.latitude, pt.longitude);
+        const line = L.polyline(
           [
             [opdLoc.meta.lat, opdLoc.meta.lng],
             [pt.latitude, pt.longitude],
@@ -457,10 +497,14 @@ export function DrugMapView({
           {
             color: "#6366f1",
             weight: 2.5,
-            dashArray: "5 7",
-            opacity: 0.75,
+            dashArray: "6 7",
+            opacity: 0.85,
           }
         ).addTo(map);
+        line.bindTooltip(
+          `เส้นทางจัดส่ง/ติดตาม: ${pt.patient_name} (~${dist.toFixed(1)} กม.)`,
+          { sticky: true }
+        );
       }
       const isSelPt = selectedPatientHn === pt.patient_hn;
       const pIcon = L.divIcon({
@@ -468,11 +512,11 @@ export function DrugMapView({
         html: `
           <div class="gj-map-pin ${isSelPt ? "selected" : ""}" style="--pin-color:#6366f1">
             <span class="gj-map-pin-dot"></span>
-            <span class="gj-map-pin-code">ผู้ป่วย ${pt.patient_hn}</span>
+            <span class="gj-map-pin-code">${pt.patient_name} (${pt.patient_hn})</span>
           </div>
         `,
-        iconSize: [140, 32],
-        iconAnchor: [70, 16],
+        iconSize: [190, 32],
+        iconAnchor: [95, 16],
       });
       const pm = L.marker([pt.latitude, pt.longitude], { icon: pIcon }).addTo(map);
       pm.on("click", () => setSelectedPatientHn(pt.patient_hn));
@@ -484,9 +528,9 @@ export function DrugMapView({
     }
 
     if (bounds.length > 1) {
-      map.fitBounds(L.latLngBounds(bounds).pad(0.22), { maxZoom: 16 });
+      map.fitBounds(L.latLngBounds(bounds).pad(0.24), { maxZoom: 15 });
     } else if (bounds.length === 1) {
-      map.setView(bounds[0], 16);
+      map.setView(bounds[0], 15);
     }
 
     return () => {
@@ -515,10 +559,21 @@ export function DrugMapView({
         </div>
         <div className="map-mode-switch">
           <button
+            className={`btn ${mode === "patients" ? "btn-primary" : "btn-outline"}`}
+            onClick={() => {
+              setMode("patients");
+              if (trackedPatients.length > 0 && !selectedPatientHn) {
+                setSelectedPatientHn(trackedPatients[0].patient_hn);
+              }
+            }}
+          >
+            <Users size={15} /> แผนที่ติดตามผู้ป่วย ({trackedPatients.length})
+          </button>
+          <button
             className={`btn ${mode === "geo" ? "btn-primary" : "btn-outline"}`}
             onClick={() => setMode("geo")}
           >
-            <Globe size={15} /> แผนที่จริง (OpenStreetMap)
+            <Globe size={15} /> แผนที่รวม (คลังยา + ผู้ป่วย)
           </button>
           <button
             className={`btn ${mode === "floor" ? "btn-primary" : "btn-outline"}`}
@@ -601,9 +656,11 @@ export function DrugMapView({
         <div className="sheet map-canvas-card">
           <div className="sheet-head" style={{ marginBottom: 10 }}>
             <h3>
-              {mode === "geo"
-                ? "แผนที่พิกัดโรงพยาบาล & เครือข่ายกระจายยา"
-                : "แผนผังอาคารคลังยา & หอผู้ป่วย (Interactive Blueprint)"}
+              {mode === "patients"
+                ? "แผนที่ติดตามที่อยู่ผู้ป่วย & เส้นทางจัดส่งยา (Telepharmacy / PDPA)"
+                : mode === "geo"
+                  ? "แผนที่พิกัดโรงพยาบาล & เครือข่ายกระจายยา"
+                  : "แผนผังอาคารคลังยา & หอผู้ป่วย (Interactive Blueprint)"}
             </h3>
             <div className="map-legend">
               <span>
@@ -621,7 +678,7 @@ export function DrugMapView({
             </div>
           </div>
 
-          {mode === "geo" ? (
+          {mode === "geo" || mode === "patients" ? (
             <div ref={mapContainerRef} className="leaflet-host" />
           ) : (
             <div className="floor-map-wrap">
@@ -869,12 +926,26 @@ export function DrugMapView({
                 </div>
                 <div className="mono" style={{ color: "var(--muted)" }}>
                   GPS: {selectedPatient.latitude}, {selectedPatient.longitude}
+                  {selectedPatient.latitude !== null && selectedPatient.longitude !== null
+                    ? ` • ห่างจาก รพ. ~${haversineKm(13.7634, 100.5405, selectedPatient.latitude, selectedPatient.longitude).toFixed(1)} กม.`
+                    : ""}
                 </div>
                 {selectedPatient.location_updated_at && (
                   <div style={{ fontSize: "0.76rem", color: "var(--muted)" }}>
                     อัปเดตล่าสุด:{" "}
                     {new Date(selectedPatient.location_updated_at).toLocaleString("th-TH")}
                   </div>
+                )}
+                {selectedPatient.latitude !== null && selectedPatient.longitude !== null && (
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${selectedPatient.latitude},${selectedPatient.longitude}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-primary btn-sm"
+                    style={{ marginTop: 8, textDecoration: "none" }}
+                  >
+                    <ExternalLink size={13} /> เปิดนำทางใน Google Maps
+                  </a>
                 )}
               </div>
             </div>
