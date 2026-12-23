@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -10,11 +10,13 @@ import {
   LogOut,
   PackageCheck,
   Pill,
+  Plus,
   Printer,
   QrCode,
   RefreshCw,
   Search,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
 import type {
@@ -29,18 +31,38 @@ import type {
   PackageTier,
   Prescription,
   RecallReport,
+  RxStatus,
+  TransferStatus,
   WardTransfer,
 } from "./types";
 
 type Tab =
   | "dashboard"
-  | "drugs"
-  | "lots"
   | "dispensing"
   | "transfers"
+  | "drugs"
+  | "lots"
   | "reports"
   | "audit"
   | "packages";
+
+type DrawerKind = null | "new-rx" | "new-drug" | "new-lot" | "new-transfer";
+
+const RX_STEPS: Array<{ key: RxStatus; label: string; nextAction: string }> = [
+  { key: "ordered", label: "สั่งยา", nextAction: "ยืนยันตรวจใบสั่งยา" },
+  { key: "verified", label: "ตรวจแล้ว", nextAction: "จัดยาเสร็จสิ้น" },
+  { key: "packed", label: "จัดยาแล้ว", nextAction: "จ่ายยา + ตัด FEFO" },
+  { key: "dispensed", label: "จ่ายแล้ว", nextAction: "บันทึกให้ยาผู้ป่วย" },
+  { key: "administered", label: "ให้ยาแล้ว", nextAction: "" },
+];
+
+const TRF_STEPS: Array<{ key: TransferStatus; label: string; nextAction: string }> = [
+  { key: "requested", label: "ขอเบิก", nextAction: "อนุมัติใบเบิก" },
+  { key: "approved", label: "อนุมัติแล้ว", nextAction: "จัดยาตาม FEFO" },
+  { key: "picking", label: "จัดยาแล้ว", nextAction: "ส่งออกไปยัง Ward" },
+  { key: "in_transit", label: "กำลังส่ง", nextAction: "ยืนยันรับยาเข้า Ward" },
+  { key: "received", label: "รับแล้ว", nextAction: "" },
+];
 
 function exportCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
@@ -63,8 +85,8 @@ export default function App() {
   const [loginPass, setLoginPass] = useState("pharm123");
 
   const [tab, setTab] = useState<Tab>("dashboard");
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<DrawerKind>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [drugs, setDrugs] = useState<DrugMaster[]>([]);
@@ -75,10 +97,14 @@ export default function App() {
   const [audit, setAudit] = useState<AuditLogResponse | null>(null);
   const [packages, setPackages] = useState<PackageTier[]>([]);
 
+  const scanInputRef = useRef<HTMLInputElement | null>(null);
   const [scanCode, setScanCode] = useState("");
   const [scanResult, setScanResult] = useState<BarcodeLookupResult | null>(null);
 
   const [drugFilter, setDrugFilter] = useState("");
+  const [drugTag, setDrugTag] = useState<"all" | "had" | "lasa" | "cold" | "ctrl">("all");
+  const [rxFilter, setRxFilter] = useState<"all" | "active" | "done">("all");
+
   const [newDrug, setNewDrug] = useState({
     code_24: "",
     tmt_code: "",
@@ -112,7 +138,7 @@ export default function App() {
   });
 
   const [recallQuery, setRecallQuery] = useState("AMOX-2026-B7");
-  const [recallReason, setRecallReason] = useState("FDA Batch Quality Alert");
+  const [recallReason, setRecallReason] = useState("แจ้งเตือนคุณภาพ Lot จาก อย.");
   const [recallResult, setRecallResult] = useState<RecallReport | null>(null);
 
   const [rxForm, setRxForm] = useState({
@@ -135,9 +161,38 @@ export default function App() {
     quantity: 20,
   });
 
+  const showToast = useCallback((kind: "ok" | "err", text: string) => {
+    setToast({ kind, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Keyboard shortcut `/` focuses Barcode Scanner
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA"
+      ) {
+        e.preventDefault();
+        scanInputRef.current?.focus();
+      }
+      if (e.key === "Escape") {
+        setDrawer(null);
+        setPrintRx(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const loadAll = useCallback(async () => {
     try {
-      setError(null);
       const [d, dr, l, t, p, rep, a, pk] = await Promise.all([
         api.dashboard(),
         api.drugs(),
@@ -162,16 +217,15 @@ export default function App() {
         setTransferForm((prev) => (prev.drug_id ? prev : { ...prev, drug_id: dr[0].id }));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "เชื่อมต่อ API ไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     const init = async () => {
       if (getStoredToken()) {
         try {
-          const me = await api.me();
-          setUser(me);
+          setUser(await api.me());
         } catch {
           setStoredToken(null);
         }
@@ -182,28 +236,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (user) {
-      void loadAll();
-    }
+    if (user) void loadAll();
   }, [user, loadAll]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      setError(null);
       const res = await api.login(loginUser, loginPass);
       setStoredToken(res.token);
       setUser(res.user);
+      showToast("ok", `ยินดีต้อนรับ ${res.user.full_name}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "เข้าสู่ระบบไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง");
     }
-  };
-
-  const handleLogout = () => {
-    setStoredToken(null);
-    setUser(null);
-    setNotice(null);
-    setError(null);
   };
 
   const drugNameById = (id: string) => {
@@ -214,75 +259,46 @@ export default function App() {
   const handleScan = async () => {
     if (!scanCode.trim()) return;
     try {
-      setError(null);
       setScanResult(await api.scanBarcode(scanCode.trim()));
     } catch (err) {
       setScanResult(null);
-      setError(err instanceof Error ? err.message : "ไม่พบข้อมูลบาร์โค้ด");
+      showToast("err", err instanceof Error ? err.message : "ไม่พบข้อมูลบาร์โค้ดนี้");
     }
   };
 
-  const handleCreateDrug = async () => {
+  const handleCreateDrug = async (e: React.FormEvent) => {
+    e.preventDefault();
     try {
-      setError(null);
       await api.createDrug({
         ...newDrug,
         reimbursement_schemes: ["UC", "SSS", "OFC"],
         barcodes: newDrug.barcode.trim() ? [newDrug.barcode.trim()] : [],
       });
-      setNotice(`เพิ่มรายการยา ${newDrug.generic_name} เรียบร้อยแล้ว`);
-      setNewDrug((prev) => ({
-        ...prev,
-        code_24: "",
-        tmt_code: "",
-        generic_name: "",
-        brand_name: "",
-        barcode: "",
-      }));
+      showToast("ok", `เพิ่มรายการยา ${newDrug.generic_name} เรียบร้อยแล้ว`);
+      setDrawer(null);
+      setNewDrug((p) => ({ ...p, code_24: "", tmt_code: "", generic_name: "", brand_name: "", barcode: "" }));
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "เพิ่มรายการยาไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "เพิ่มรายการยาไม่สำเร็จ");
     }
   };
 
-  const handleReceiveLot = async () => {
+  const handleReceiveLot = async (e: React.FormEvent) => {
+    e.preventDefault();
     try {
-      setError(null);
       await api.receiveLot(grnForm);
-      setNotice(`รับยาเข้าคลัง Lot ${grnForm.lot_number} สำเร็จ`);
-      setGrnForm((prev) => ({ ...prev, lot_number: "", unit_barcode: "" }));
+      showToast("ok", `รับยา Lot ${grnForm.lot_number} เข้าคลังแล้ว`);
+      setDrawer(null);
+      setGrnForm((p) => ({ ...p, lot_number: "", unit_barcode: "" }));
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "รับยาเข้าคลังไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "รับยาเข้าคลังไม่สำเร็จ");
     }
   };
 
-  const handleRecallSearch = async () => {
-    if (!recallQuery.trim()) return;
+  const handleCreateRx = async (e: React.FormEvent) => {
+    e.preventDefault();
     try {
-      setError(null);
-      setRecallResult(await api.recallTrace(recallQuery.trim()));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "ค้นหา Recall ไม่สำเร็จ");
-    }
-  };
-
-  const handleQuarantineRecall = async () => {
-    if (!recallQuery.trim()) return;
-    try {
-      setError(null);
-      const res = await api.quarantineRecall(recallQuery.trim(), recallReason);
-      setRecallResult(res);
-      setNotice(`กักกัน/เรียกคืนยา Lot ${recallQuery} เรียบร้อยแล้วและบันทึกลง Audit Chain`);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "กักกันยาไม่สำเร็จ");
-    }
-  };
-
-  const handleCreateRx = async () => {
-    try {
-      setError(null);
       await api.createPrescription({
         patient_hn: rxForm.patient_hn,
         patient_name: rxForm.patient_name,
@@ -301,60 +317,81 @@ export default function App() {
           },
         ],
       });
-      setNotice(`สร้างใบสั่งยาให้ ${rxForm.patient_hn} พร้อมตรวจ Safety Check แล้ว`);
+      showToast("ok", `สร้างใบสั่งยาให้ ${rxForm.patient_hn} แล้ว`);
+      setDrawer(null);
+      setTab("dispensing");
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "สร้างใบสั่งยาไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "สร้างใบสั่งยาไม่สำเร็จ");
+    }
+  };
+
+  const handleCreateTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createTransfer(transferForm);
+      showToast("ok", `ส่งใบเบิกยาไปยัง ${transferForm.to_location} แล้ว`);
+      setDrawer(null);
+      setTab("transfers");
+      await loadAll();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "สร้างใบเบิกยาไม่สำเร็จ");
     }
   };
 
   const handleAdvanceRx = async (rx: Prescription) => {
     try {
-      setError(null);
       const needsDual =
         rx.status === "packed" && rx.items.some((item) => item.requires_dual_signoff);
       let coSigner: string | undefined;
       if (needsDual) {
         const input = window.prompt(
-          "ยาควบคุมพิเศษ / HAD ต้องมีผู้ร่วมลงนาม (Dual Sign-off) ที่ต่างจากผู้จ่าย:",
+          "ยาควบคุมพิเศษ / HAD ต้องระบุชื่อผู้ร่วมลงนาม (Dual Sign-off) ที่ต่างจากผู้จ่าย:",
           user?.username === "pharm1" ? "ภญ.นภาพร (เภสัชกรคลินิก)" : "ภก.กิตติศักดิ์ (หัวหน้าเภสัชกร)"
         );
         if (!input) return;
         coSigner = input;
       }
       await api.advancePrescription(rx.id, coSigner);
-      setNotice(`อัปเดตสถานะใบสั่งยา ${rx.rx_no} สำเร็จ`);
+      showToast("ok", `อัปเดตสถานะ ${rx.rx_no} เรียบร้อยแล้ว`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "อัปเดตใบสั่งยาไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "ไม่มีสิทธิ์หรือข้อมูลไม่ครบ");
     }
   };
 
-  const handleCreateTransfer = async () => {
+  const handleAdvanceTransfer = async (tr: WardTransfer) => {
     try {
-      setError(null);
-      await api.createTransfer(transferForm);
-      setNotice("สร้างใบเบิกยาระหว่างแผนกเรียบร้อยแล้ว");
+      await api.advanceTransfer(tr.id);
+      showToast("ok", `อัปเดตใบเบิก ${tr.transfer_no} เรียบร้อยแล้ว`);
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "สร้างใบเบิกไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "อัปเดตใบเบิกไม่สำเร็จ");
     }
   };
 
-  const handleAdvanceTransfer = async (id: string) => {
+  const handleRecallSearch = async () => {
+    if (!recallQuery.trim()) return;
     try {
-      setError(null);
-      await api.advanceTransfer(id);
-      setNotice("อัปเดตสถานะใบเบิกยาและตัด/รับ FEFO เรียบร้อยแล้ว");
-      await loadAll();
+      setRecallResult(await api.recallTrace(recallQuery.trim()));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "อัปเดตสถานะไม่สำเร็จ");
+      showToast("err", err instanceof Error ? err.message : "ค้นหา Lot ไม่สำเร็จ");
     }
   };
 
-  if (!authChecked) {
-    return null;
-  }
+  const handleQuarantineRecall = async () => {
+    if (!recallQuery.trim()) return;
+    try {
+      const res = await api.quarantineRecall(recallQuery.trim(), recallReason);
+      setRecallResult(res);
+      showToast("ok", `กักกัน Lot ${recallQuery} และบันทึก Audit Chain แล้ว`);
+      await loadAll();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "สั่งกักกันยาไม่สำเร็จ");
+    }
+  };
+
+  if (!authChecked) return null;
 
   if (!user) {
     const presets = [
@@ -367,39 +404,42 @@ export default function App() {
     return (
       <div className="login-shell">
         <form className="login-card" onSubmit={(e) => void handleLogin(e)}>
-          <h1>
-            <Activity size={24} color="#0d9488" /> GJSoftware
+          <h1 className="login-title">
+            <Activity size={24} color="#0c7c72" /> GJSoftware
           </h1>
-          <p style={{ color: "var(--muted)", marginTop: 4, fontSize: "0.9rem" }}>
-            Hospital Pharmacy & Closed-Loop Drug Tracking System (v0.2)
-          </p>
-          {error && <div className="alert-box alert-error">{error}</div>}
-          <div className="field" style={{ marginBottom: 10 }}>
-            <label>ชื่อผู้ใช้งาน (Username)</label>
-            <input value={loginUser} onChange={(e) => setLoginUser(e.target.value)} required />
-          </div>
-          <div className="field" style={{ marginBottom: 14 }}>
-            <label>รหัสผ่าน (Password)</label>
+          <p className="login-sub">ระบบบริหารคลังยา จ่ายยา และติดตามยาสำหรับโรงพยาบาล</p>
+          <div className="field">
+            <label>ชื่อผู้ใช้งาน</label>
             <input
+              className="input"
+              value={loginUser}
+              onChange={(e) => setLoginUser(e.target.value)}
+              required
+            />
+          </div>
+          <div className="field">
+            <label>รหัสผ่าน</label>
+            <input
+              className="input"
               type="password"
               value={loginPass}
               onChange={(e) => setLoginPass(e.target.value)}
               required
             />
           </div>
-          <button className="btn btn-primary" style={{ width: "100%", justifyContent: "center" }}>
-            เข้าสู่ระบบโรงพยาบาล
+          <button className="btn btn-primary" style={{ width: "100%", marginTop: 4 }}>
+            เข้าสู่ระบบ
           </button>
-          <div style={{ marginTop: 16 }}>
-            <div style={{ fontSize: "0.78rem", color: "var(--muted)", marginBottom: 6 }}>
-              เลือกบัญชีทดสอบตามบทบาท (RBAC):
+          <div style={{ marginTop: 18 }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--muted)" }}>
+              เลือกบทบาทเพื่อทดลองใช้งาน (RBAC)
             </div>
-            <div className="toolbar" style={{ marginBottom: 0 }}>
+            <div className="role-chips">
               {presets.map((pr) => (
                 <button
-                  type="button"
                   key={pr.u}
-                  className="btn btn-outline"
+                  type="button"
+                  className="btn btn-outline btn-sm"
                   onClick={() => {
                     setLoginUser(pr.u);
                     setLoginPass(pr.p);
@@ -411,243 +451,1296 @@ export default function App() {
             </div>
           </div>
         </form>
+        {toast && <div className={`toast ${toast.kind === "ok" ? "toast-ok" : "toast-err"}`}>{toast.text}</div>}
       </div>
     );
   }
 
-  const navItems: Array<{ id: Tab; label: string; icon: JSX.Element }> = [
-    { id: "dashboard", label: "ภาพรวมคลังยา", icon: <LayoutDashboard size={18} /> },
-    { id: "drugs", label: "Hospital Drug Master", icon: <Pill size={18} /> },
-    { id: "lots", label: "รับยา GRN / FEFO / Recall", icon: <Search size={18} /> },
-    { id: "dispensing", label: "จ่ายยา OPD / IPD & ฉลาก", icon: <ClipboardCheck size={18} /> },
-    { id: "transfers", label: "เบิก-โอนยา Ward", icon: <ArrowLeftRight size={18} /> },
-    { id: "reports", label: "รายงาน อย. & สั่งซื้อ PO", icon: <FileSpreadsheet size={18} /> },
-    { id: "audit", label: "Audit Hash Chain", icon: <ShieldCheck size={18} /> },
-    { id: "packages", label: "แพ็กเกจ GJSoftware", icon: <PackageCheck size={18} /> },
-  ];
+  const canManageDrugs = user.role === "admin" || user.role === "pharmacist";
+  const canPrescribe = user.role === "admin" || user.role === "doctor" || user.role === "pharmacist";
+  const canReceiveLot =
+    user.role === "admin" || user.role === "pharmacist" || user.role === "storekeeper";
 
   const filteredDrugs = drugs.filter((d) => {
     const q = drugFilter.trim().toLowerCase();
-    if (!q) return true;
-    return (
+    const matchesText =
+      !q ||
       d.generic_name.toLowerCase().includes(q) ||
       d.brand_name.toLowerCase().includes(q) ||
       d.code_24.toLowerCase().includes(q) ||
-      d.tmt_code.toLowerCase().includes(q)
-    );
+      d.tmt_code.toLowerCase().includes(q);
+    if (!matchesText) return false;
+    if (drugTag === "had") return d.is_had;
+    if (drugTag === "lasa") return d.is_lasa;
+    if (drugTag === "cold") return d.is_cold_chain;
+    if (drugTag === "ctrl") return d.controlled_schedule !== "none";
+    return true;
   });
 
+  const filteredRx = prescriptions.filter((rx) => {
+    if (rxFilter === "active") return rx.status !== "administered";
+    if (rxFilter === "done") return rx.status === "administered";
+    return true;
+  });
+
+  const navGroups: Array<{
+    title: string;
+    items: Array<{ id: Tab; label: string; icon: JSX.Element; count?: number; danger?: boolean }>;
+  }> = [
+    {
+      title: "งานประจำวัน",
+      items: [
+        { id: "dashboard", label: "ภาพรวมวันนี้", icon: <LayoutDashboard size={17} /> },
+        {
+          id: "dispensing",
+          label: "จ่ายยา & พิมพ์ฉลาก",
+          icon: <ClipboardCheck size={17} />,
+          count: dashboard?.pending_prescriptions || undefined,
+        },
+        {
+          id: "transfers",
+          label: "เบิก-โอนยา Ward",
+          icon: <ArrowLeftRight size={17} />,
+          count: dashboard?.active_transfers || undefined,
+        },
+      ],
+    },
+    {
+      title: "คลังยาและมาตรฐาน",
+      items: [
+        { id: "drugs", label: "ทะเบียนยาโรงพยาบาล", icon: <Pill size={17} /> },
+        {
+          id: "lots",
+          label: "รับยา GRN & เรียกคืนยา",
+          icon: <Search size={17} />,
+          count: dashboard?.near_expiry_30d || undefined,
+          danger: true,
+        },
+        { id: "reports", label: "รายงาน อย. & สั่งซื้อ PO", icon: <FileSpreadsheet size={17} /> },
+      ],
+    },
+    {
+      title: "ระบบ",
+      items: [
+        { id: "audit", label: "ประวัติตรวจสอบ (Audit)", icon: <ShieldCheck size={17} /> },
+        { id: "packages", label: "แพ็กเกจ GJSoftware", icon: <PackageCheck size={17} /> },
+      ],
+    },
+  ];
+
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <div className="brand">
+    <div className="shell">
+      <aside className="rail no-print">
+        <div className="brand-head">
           <h1>
             <Activity size={20} color="#2dd4bf" /> GJSoftware
           </h1>
-          <p>Hospital Pharmacy & Drug Tracking v0.2</p>
+          <p>Hospital Pharmacy & Drug Tracking</p>
         </div>
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            className={`nav-btn ${tab === item.id ? "active" : ""}`}
-            onClick={() => setTab(item.id)}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
+
+        {navGroups.map((group) => (
+          <div key={group.title}>
+            <div className="nav-group-label">{group.title}</div>
+            <div className="nav-stack">
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  className={`nav-item ${tab === item.id ? "active" : ""}`}
+                  onClick={() => setTab(item.id)}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                  {item.count ? (
+                    <span className={`nav-count ${item.danger ? "danger" : ""}`}>
+                      {item.count}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          </div>
         ))}
 
-        <div className="user-pill">
+        <div className="user-box">
           <div style={{ fontWeight: 600, color: "#fff" }}>{user.full_name}</div>
-          <div style={{ color: "#94a3b8", marginTop: 2 }}>
-            {user.role.toUpperCase()} • {user.department}
-          </div>
+          <div style={{ color: "#8ea4ae", marginTop: 2 }}>{user.department}</div>
           <button
-            className="btn btn-outline"
-            style={{ marginTop: 10, width: "100%", justifyContent: "center" }}
-            onClick={handleLogout}
+            className="btn btn-outline btn-sm"
+            style={{ marginTop: 10, width: "100%" }}
+            onClick={() => {
+              setStoredToken(null);
+              setUser(null);
+            }}
           >
             <LogOut size={14} /> ออกจากระบบ
           </button>
         </div>
       </aside>
 
-      <main className="main">
-        <div className="page-header no-print">
-          <div>
-            <h2>{navItems.find((n) => n.id === tab)?.label}</h2>
-            <p>SQLite WAL + RBAC + Closed-Loop Tracking</p>
-          </div>
-          <div className="toolbar" style={{ marginBottom: 0 }}>
+      <div className="workspace">
+        <header className="topbar no-print">
+          <div className="scan-bar">
+            <QrCode size={16} color="#5a6b73" />
             <input
+              ref={scanInputRef}
               value={scanCode}
               onChange={(e) => setScanCode(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void handleScan();
               }}
-              placeholder="สแกน Barcode ยา / Lot (เช่น GJ-LOT-MORP-YS2)"
-              style={{ minWidth: 270 }}
+              placeholder="สแกนบาร์โค้ดยา, TMT หรือ Lot (เช่น GJ-LOT-MORP-YS2)"
             />
-            <button className="btn btn-primary" onClick={() => void handleScan()}>
-              <QrCode size={15} /> สแกน
-            </button>
-            <button className="btn btn-outline" onClick={() => void loadAll()}>
-              <RefreshCw size={15} /> รีเฟรช
+            <span className="kbd-hint">/</span>
+            <button className="btn btn-primary btn-sm" onClick={() => void handleScan()}>
+              ค้นหา
             </button>
           </div>
-        </div>
+          <button className="btn btn-outline btn-sm" onClick={() => void loadAll()}>
+            <RefreshCw size={14} /> รีเฟรช
+          </button>
+        </header>
 
-        {error && <div className="alert-box alert-error no-print">{error}</div>}
-        {notice && <div className="alert-box alert-ok no-print">{notice}</div>}
-
-        {scanResult && (
-          <div className="card no-print" style={{ borderColor: "var(--accent)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3>
-                ผลการสแกน ({scanResult.matched_by}): {scanResult.drug.generic_name}{" "}
-                {scanResult.drug.strength}
-              </h3>
-              <button className="btn btn-outline" onClick={() => setScanResult(null)}>
-                ปิด
-              </button>
+        <main className="content">
+          {scanResult && (
+            <div className="sheet no-print" style={{ borderColor: "var(--brand)" }}>
+              <div className="sheet-head" style={{ marginBottom: 6 }}>
+                <h3>
+                  ผลการสแกน: {scanResult.drug.generic_name} {scanResult.drug.strength}
+                </h3>
+                <button className="btn btn-outline btn-sm" onClick={() => setScanResult(null)}>
+                  <X size={14} /> ปิด
+                </button>
+              </div>
+              <div style={{ fontSize: "0.88rem", color: "var(--muted)" }}>
+                รหัส TMT <span className="mono">{scanResult.drug.tmt_code}</span> • คงเหลือรวม{" "}
+                <strong style={{ color: "var(--ink)" }}>
+                  {scanResult.total_on_hand} {scanResult.drug.base_unit}
+                </strong>
+                {scanResult.matched_lot && (
+                  <>
+                    {" "}
+                    • Lot ที่สแกน <span className="mono">{scanResult.matched_lot.lot_number}</span>{" "}
+                    อยู่ที่ <strong>{scanResult.matched_lot.location_code}</strong> (หมดอายุ{" "}
+                    {scanResult.matched_lot.expiry_date})
+                  </>
+                )}
+              </div>
             </div>
-            <p style={{ margin: "4px 0 8px", fontSize: "0.88rem" }}>
-              TMT: <span className="mono">{scanResult.drug.tmt_code}</span> | คงเหลือรวม:{" "}
-              <strong>{scanResult.total_on_hand}</strong> {scanResult.drug.base_unit}
-              {scanResult.matched_lot && (
-                <>
-                  {" "}
-                  | Lot ที่สแกน: <span className="mono">{scanResult.matched_lot.lot_number}</span>{" "}
-                  ({scanResult.matched_lot.location_code}, หมดอายุ{" "}
-                  {scanResult.matched_lot.expiry_date})
-                </>
-              )}
-            </p>
-          </div>
-        )}
+          )}
 
-        {tab === "dashboard" && dashboard && (
-          <>
-            <div className="kpi-grid">
-              <div className="kpi-card">
-                <div className="kpi-label">รายการยาทั้งหมด</div>
-                <div className="kpi-value">{dashboard.total_drugs}</div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">มูลค่าคลังยาคงเหลือ</div>
-                <div className="kpi-value">
-                  ฿{dashboard.total_inventory_value_thb.toLocaleString()}
+          {tab === "dashboard" && dashboard && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>ภาพรวมงานเภสัชกรรมวันนี้</h2>
+                  <p>เลือกคำสั่งด่วนด้านล่าง หรือตรวจสอบรายการยาใกล้หมดอายุที่ต้องตัดจ่ายก่อน (FEFO)</p>
                 </div>
               </div>
-              <div className="kpi-card">
-                <div className="kpi-label">ใกล้หมดอายุ ≤ 30 วัน</div>
-                <div className="kpi-value" style={{ color: "var(--danger)" }}>
-                  {dashboard.near_expiry_30d}
+
+              <div className="quick-grid">
+                {canPrescribe && (
+                  <button className="quick-btn" onClick={() => setDrawer("new-rx")}>
+                    <div className="quick-icon">
+                      <ClipboardCheck size={18} />
+                    </div>
+                    <div>
+                      <strong>สั่งจ่ายยาใหม่</strong>
+                      <span>OPD / IPD พร้อมตรวจแพ้ยาและ DDI</span>
+                    </div>
+                  </button>
+                )}
+                {canReceiveLot && (
+                  <button className="quick-btn" onClick={() => setDrawer("new-lot")}>
+                    <div className="quick-icon">
+                      <Plus size={18} />
+                    </div>
+                    <div>
+                      <strong>รับยาเข้าคลัง (GRN)</strong>
+                      <span>บันทึก Lot, วันหมดอายุ และ Barcode</span>
+                    </div>
+                  </button>
+                )}
+                <button className="quick-btn" onClick={() => setDrawer("new-transfer")}>
+                  <div className="quick-icon">
+                    <ArrowLeftRight size={18} />
+                  </div>
+                  <div>
+                    <strong>เบิก-โอนยาไปหอผู้ป่วย</strong>
+                    <span>ตัดสต็อก FEFO จากคลังใหญ่อัตโนมัติ</span>
+                  </div>
+                </button>
+                <button className="quick-btn" onClick={() => setTab("lots")}>
+                  <div className="quick-icon">
+                    <AlertTriangle size={18} />
+                  </div>
+                  <div>
+                    <strong>ตรวจสอบเรียกคืนยา (Recall)</strong>
+                    <span>ค้นหา Lot คงเหลือและผู้ป่วย HN</span>
+                  </div>
+                </button>
+              </div>
+
+              <div className="stat-strip">
+                <div className="stat-tile">
+                  <span>มูลค่าคลังยาคงเหลือ</span>
+                  <strong>฿{dashboard.total_inventory_value_thb.toLocaleString()}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span>ใบสั่งยารอดำเนินการ</span>
+                  <strong>{dashboard.pending_prescriptions}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span>Lot ใกล้หมดอายุ ≤ 30 วัน</span>
+                  <strong style={{ color: "var(--critical)" }}>{dashboard.near_expiry_30d}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span>ยาต่ำกว่า Min-Stock</span>
+                  <strong style={{ color: "var(--warn)" }}>{dashboard.low_stock_drugs}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span>ความถูกต้อง Audit Chain</span>
+                  <strong style={{ fontSize: "1.05rem", marginTop: 12 }}>
+                    <span className={`badge ${dashboard.audit_chain_valid ? "b-ok" : "b-danger"}`}>
+                      {dashboard.audit_chain_valid ? "ผ่านการตรวจสอบ" : "พบความผิดปกติ"}
+                    </span>
+                  </strong>
                 </div>
               </div>
-              <div className="kpi-card">
-                <div className="kpi-label">ยาต่ำกว่า Min-Stock</div>
-                <div className="kpi-value" style={{ color: "var(--warn)" }}>
-                  {dashboard.low_stock_drugs}
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>รายการยาใกล้หมดอายุ (≤ 90 วัน — เรียงตาม FEFO)</h3>
+                  <button className="btn btn-outline btn-sm" onClick={() => setTab("lots")}>
+                    จัดการคลังทั้งหมด
+                  </button>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ชื่อยา</th>
+                        <th>Lot</th>
+                        <th>ตำแหน่งคลัง</th>
+                        <th>วันหมดอายุ</th>
+                        <th>เหลือเวลา</th>
+                        <th>คงเหลือ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dashboard.near_expiry_lots.map((lot) => (
+                        <tr key={lot.lot_id}>
+                          <td><strong>{lot.drug_name}</strong></td>
+                          <td className="mono">{lot.lot_number}</td>
+                          <td>{lot.location_code}</td>
+                          <td>{lot.expiry_date}</td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                lot.days_until_expiry <= 30 ? "b-danger" : "b-warn"
+                              }`}
+                            >
+                              {lot.days_until_expiry} วัน
+                            </span>
+                          </td>
+                          <td>{lot.qty_on_hand}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-              <div className="kpi-card">
-                <div className="kpi-label">ใบสั่งยารอดำเนินการ</div>
-                <div className="kpi-value">{dashboard.pending_prescriptions}</div>
+            </>
+          )}
+
+          {tab === "dispensing" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>จ่ายยา OPD / IPD และพิมพ์ฉลากยา</h2>
+                  <p>ติดตามสถานะครบวงจรตั้งแต่สั่งยา ตรวจความปลอดภัย ตัด FEFO จนถึงพยาบาลให้ยาผู้ป่วย</p>
+                </div>
+                {canPrescribe && (
+                  <button className="btn btn-primary" onClick={() => setDrawer("new-rx")}>
+                    <Plus size={16} /> สั่งจ่ายยาใหม่
+                  </button>
+                )}
               </div>
-              <div className="kpi-card">
-                <div className="kpi-label">Audit Hash Chain</div>
-                <div className="kpi-value" style={{ fontSize: "1.05rem" }}>
-                  <span
-                    className={`badge ${
-                      dashboard.audit_chain_valid ? "badge-ok" : "badge-danger"
-                    }`}
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <div className="filter-row">
+                    {[
+                      { id: "all", label: `ทั้งหมด (${prescriptions.length})` },
+                      {
+                        id: "active",
+                        label: `กำลังดำเนินการ (${
+                          prescriptions.filter((p) => p.status !== "administered").length
+                        })`,
+                      },
+                      {
+                        id: "done",
+                        label: `ให้ยาแล้ว (${
+                          prescriptions.filter((p) => p.status === "administered").length
+                        })`,
+                      },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        className={`chip ${rxFilter === f.id ? "active" : ""}`}
+                        onClick={() => setRxFilter(f.id as "all" | "active" | "done")}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ผู้ป่วย / สิทธิ์</th>
+                        <th>รายการยา & Lot</th>
+                        <th>การแจ้งเตือนความปลอดภัย</th>
+                        <th>ความคืบหน้า</th>
+                        <th>ดำเนินการ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredRx.map((rx) => {
+                        const stepIdx = RX_STEPS.findIndex((s) => s.key === rx.status);
+                        const nextLabel = RX_STEPS[stepIdx]?.nextAction ?? "";
+                        return (
+                          <tr key={rx.id}>
+                            <td>
+                              <strong>{rx.patient_name}</strong>
+                              <div className="mono" style={{ color: "var(--muted)" }}>
+                                {rx.patient_hn} • {rx.rx_no}
+                              </div>
+                              <div style={{ fontSize: "0.78rem", color: "var(--muted)" }}>
+                                {rx.visit_type} {rx.ward_code ? `(${rx.ward_code})` : ""} • สิทธิ์{" "}
+                                {rx.coverage_scheme}
+                              </div>
+                            </td>
+                            <td>
+                              {rx.items.map((item) => (
+                                <div key={item.drug_id} style={{ marginBottom: 4 }}>
+                                  <strong>{item.drug_name}</strong> × {item.quantity}
+                                  <div style={{ fontSize: "0.78rem", color: "var(--muted)" }}>
+                                    {item.dosage_instruction}
+                                    {item.allocated_lot_number && ` • Lot ${item.allocated_lot_number}`}
+                                  </div>
+                                </div>
+                              ))}
+                            </td>
+                            <td>
+                              {rx.safety_alerts.length === 0 ? (
+                                <span className="badge b-ok">ไม่พบความเสี่ยง</span>
+                              ) : (
+                                rx.safety_alerts.map((al, i) => (
+                                  <div
+                                    key={i}
+                                    className={`badge ${
+                                      al.severity === "critical" ? "b-danger" : "b-warn"
+                                    }`}
+                                  >
+                                    {al.message}
+                                  </div>
+                                ))
+                              )}
+                            </td>
+                            <td>
+                              <div className="stepper">
+                                {RX_STEPS.map((st, i) => (
+                                  <span
+                                    key={st.key}
+                                    className={`step-dot ${
+                                      i < stepIdx ? "done" : i === stepIdx ? "current" : ""
+                                    }`}
+                                  >
+                                    {st.label}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                {nextLabel && (
+                                  <button
+                                    className="btn btn-primary btn-sm"
+                                    onClick={() => void handleAdvanceRx(rx)}
+                                  >
+                                    {nextLabel}
+                                  </button>
+                                )}
+                                <button
+                                  className="btn btn-outline btn-sm"
+                                  onClick={() => setPrintRx(rx)}
+                                >
+                                  <Printer size={14} /> ฉลากยา
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "transfers" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>เบิก-โอนยาระหว่างคลังและหอผู้ป่วย</h2>
+                  <p>ตัดสต็อกตาม FEFO อัตโนมัติตอนจัดยา และโอนยอดเข้าหอผู้ป่วยเมื่อยืนยันรับ</p>
+                </div>
+                <button className="btn btn-primary" onClick={() => setDrawer("new-transfer")}>
+                  <Plus size={16} /> สร้างใบเบิกยา
+                </button>
+              </div>
+
+              <div className="sheet">
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>เลขที่ใบเบิก</th>
+                        <th>รายการยา</th>
+                        <th>เส้นทาง</th>
+                        <th>จำนวน / Lot</th>
+                        <th>ความคืบหน้า</th>
+                        <th>ดำเนินการ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {transfers.map((tr) => {
+                        const idx = TRF_STEPS.findIndex((s) => s.key === tr.status);
+                        const nextLabel = TRF_STEPS[idx]?.nextAction ?? "";
+                        return (
+                          <tr key={tr.id}>
+                            <td className="mono">{tr.transfer_no}</td>
+                            <td><strong>{tr.drug_name}</strong></td>
+                            <td>
+                              {tr.from_location} → <strong>{tr.to_location}</strong>
+                            </td>
+                            <td>
+                              {tr.quantity}{" "}
+                              {tr.lot_number && <span className="mono">({tr.lot_number})</span>}
+                            </td>
+                            <td>
+                              <div className="stepper">
+                                {TRF_STEPS.map((st, i) => (
+                                  <span
+                                    key={st.key}
+                                    className={`step-dot ${
+                                      i < idx ? "done" : i === idx ? "current" : ""
+                                    }`}
+                                  >
+                                    {st.label}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              {nextLabel && (
+                                <button
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => void handleAdvanceTransfer(tr)}
+                                >
+                                  {nextLabel}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "drugs" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>ทะเบียนยาโรงพยาบาล (Hospital Drug Master)</h2>
+                  <p>รหัสมาตรฐาน 24 หลัก, รหัส TMT, บัญชียาหลักแห่งชาติ และแท็กความปลอดภัยทางคลินิก</p>
+                </div>
+                {canManageDrugs && (
+                  <button className="btn btn-primary" onClick={() => setDrawer("new-drug")}>
+                    <Plus size={16} /> เพิ่มรายการยา
+                  </button>
+                )}
+              </div>
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <div className="filter-row">
+                    {[
+                      { id: "all", label: "ทั้งหมด" },
+                      { id: "had", label: "HAD" },
+                      { id: "lasa", label: "LASA" },
+                      { id: "cold", label: "Cold Chain" },
+                      { id: "ctrl", label: "ยาควบคุมพิเศษ" },
+                    ].map((c) => (
+                      <button
+                        key={c.id}
+                        className={`chip ${drugTag === c.id ? "active" : ""}`}
+                        onClick={() =>
+                          setDrugTag(c.id as "all" | "had" | "lasa" | "cold" | "ctrl")
+                        }
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    className="input"
+                    style={{ maxWidth: 280 }}
+                    value={drugFilter}
+                    onChange={(e) => setDrugFilter(e.target.value)}
+                    placeholder="ค้นหาชื่อยา, TMT หรือรหัส 24 หลัก"
+                  />
+                </div>
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>รหัส TMT / 24 หลัก</th>
+                        <th>ชื่อสามัญ / ชื่อการค้า</th>
+                        <th>ความแรง</th>
+                        <th>Min–Max / ต้นทุน</th>
+                        <th>แท็กความปลอดภัย</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredDrugs.map((d) => (
+                        <tr key={d.id}>
+                          <td className="mono">
+                            <div>{d.tmt_code}</div>
+                            <div style={{ color: "var(--muted)" }}>{d.code_24}</div>
+                          </td>
+                          <td>
+                            <strong>{d.generic_name}</strong>
+                            <div style={{ color: "var(--muted)", fontSize: "0.8rem" }}>
+                              {d.brand_name}
+                            </div>
+                          </td>
+                          <td>
+                            {d.dosage_form} {d.strength}
+                          </td>
+                          <td>
+                            {d.min_stock}–{d.max_stock} {d.base_unit} (฿{d.unit_cost_thb})
+                          </td>
+                          <td>
+                            {d.is_had && <span className="badge b-danger">HAD</span>}
+                            {d.is_lasa && <span className="badge b-warn">LASA</span>}
+                            {d.is_cold_chain && <span className="badge b-neutral">Cold Chain</span>}
+                            {d.controlled_schedule !== "none" && (
+                              <span className="badge b-danger">
+                                {d.controlled_schedule === "narcotic_ys2" ? "ย.ส.2" : "ว.จ.2"}
+                              </span>
+                            )}
+                            <span className="badge b-ok">บัญชี {d.nlem_category}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "lots" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>รับยาเข้าคลัง (GRN) และเรียกคืนยา (Drug Recall)</h2>
+                  <p>ตรวจสอบย้อนกลับได้จากเลข Lot เดียวว่ายาเหลือที่คลังไหนและจ่ายให้ผู้ป่วย HN ใดแล้ว</p>
+                </div>
+                {canReceiveLot && (
+                  <button className="btn btn-primary" onClick={() => setDrawer("new-lot")}>
+                    <Plus size={16} /> รับยาเข้าคลัง (GRN)
+                  </button>
+                )}
+              </div>
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>ตรวจสอบและสั่งกักกัน Lot ที่มีปัญหา (Drug Recall)</h3>
+                </div>
+                <div className="filter-row" style={{ marginBottom: 12 }}>
+                  <input
+                    className="input"
+                    style={{ maxWidth: 230 }}
+                    value={recallQuery}
+                    onChange={(e) => setRecallQuery(e.target.value)}
+                    placeholder="เลข Lot เช่น AMOX-2026-B7"
+                  />
+                  <input
+                    className="input"
+                    style={{ maxWidth: 260 }}
+                    value={recallReason}
+                    onChange={(e) => setRecallReason(e.target.value)}
+                    placeholder="เหตุผลการเรียกคืน"
+                  />
+                  <button className="btn btn-primary" onClick={() => void handleRecallSearch()}>
+                    <Search size={15} /> ตรวจสอบย้อนกลับ
+                  </button>
+                  {canManageDrugs && (
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => void handleQuarantineRecall()}
+                    >
+                      <AlertTriangle size={15} /> กักกัน / ระงับการจ่าย Lot นี้
+                    </button>
+                  )}
+                </div>
+
+                {recallResult && (
+                  <div>
+                    <p style={{ fontSize: "0.9rem" }}>
+                      คงเหลือในคลัง <strong>{recallResult.total_remaining_units}</strong> หน่วย •
+                      จ่ายให้ผู้ป่วยแล้ว <strong>{recallResult.total_dispensed_units}</strong> หน่วย
+                    </p>
+                    {recallResult.dispensed_patients.length > 0 && (
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Rx No.</th>
+                              <th>HN</th>
+                              <th>ผู้ป่วย</th>
+                              <th>ยา</th>
+                              <th>จำนวน</th>
+                              <th>สถานะ</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {recallResult.dispensed_patients.map((pt) => (
+                              <tr key={`${pt.rx_no}-${pt.patient_hn}`}>
+                                <td className="mono">{pt.rx_no}</td>
+                                <td className="mono">{pt.patient_hn}</td>
+                                <td>{pt.patient_name}</td>
+                                <td>{pt.drug_name}</td>
+                                <td>{pt.quantity}</td>
+                                <td>
+                                  <span className="badge b-warn">{pt.status}</span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>สต็อกตาม Lot ทั้งหมด (เรียงตาม FEFO)</h3>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ยา</th>
+                        <th>Lot / Barcode</th>
+                        <th>คลัง / Ward</th>
+                        <th>ผู้จำหน่าย</th>
+                        <th>วันหมดอายุ</th>
+                        <th>คงเหลือ</th>
+                        <th>สถานะ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lots.map((l) => (
+                        <tr key={l.id}>
+                          <td><strong>{drugNameById(l.drug_id)}</strong></td>
+                          <td className="mono">
+                            <div>{l.lot_number}</div>
+                            <div style={{ color: "var(--muted)" }}>{l.unit_barcode}</div>
+                          </td>
+                          <td>{l.location_code}</td>
+                          <td>{l.vendor}</td>
+                          <td>{l.expiry_date}</td>
+                          <td>{l.qty_on_hand}</td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                l.status === "active"
+                                  ? "b-ok"
+                                  : l.status === "recalled"
+                                  ? "b-danger"
+                                  : "b-neutral"
+                              }`}
+                            >
+                              {l.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "reports" && compliance && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>รายงาน อย. และประมวลผลสั่งซื้ออัตโนมัติ (PO)</h2>
+                  <p>ส่งออกเป็นไฟล์ CSV (UTF-8 BOM) เปิดใช้งานใน Excel ภาษาไทยได้ทันที</p>
+                </div>
+              </div>
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>รายงานยาเสพติด / วัตถุออกฤทธิ์ (ย.ส.2 / ว.จ.2)</h3>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={() =>
+                      exportCsv(
+                        "gjsoftware_fda_controlled_drugs.csv",
+                        ["Rx No", "HN", "ผู้ป่วย", "ชื่อยา", "กลุ่ม", "Lot", "จำนวน", "ผู้จ่าย", "Co-signer", "สถานะ"],
+                        compliance.controlled_dispense_log.map((r) => [
+                          r.rx_no,
+                          r.patient_hn,
+                          r.patient_name,
+                          r.drug_name,
+                          r.schedule,
+                          r.lot_number ?? "",
+                          r.quantity,
+                          r.dispensed_by ?? "",
+                          r.co_signer ?? "",
+                          r.status,
+                        ])
+                      )
+                    }
                   >
-                    {dashboard.audit_chain_valid ? "VERIFIED" : "TAMPERED"}
-                  </span>
+                    <Download size={14} /> ส่งออก CSV (อย.)
+                  </button>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Rx / HN</th>
+                        <th>ผู้ป่วย</th>
+                        <th>ยา / Lot</th>
+                        <th>จำนวน</th>
+                        <th>ผู้จ่าย + ผู้ร่วมลงนาม</th>
+                        <th>สถานะ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {compliance.controlled_dispense_log.map((r, i) => (
+                        <tr key={`${r.rx_no}-${i}`}>
+                          <td className="mono">
+                            {r.rx_no} / {r.patient_hn}
+                          </td>
+                          <td>{r.patient_name}</td>
+                          <td>
+                            {r.drug_name} <span className="mono">{r.lot_number ?? ""}</span>
+                          </td>
+                          <td>{r.quantity}</td>
+                          <td>
+                            {r.dispensed_by ?? "-"} {r.co_signer ? `+ ${r.co_signer}` : ""}
+                          </td>
+                          <td>
+                            <span className="badge b-ok">{r.status}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            </div>
 
-            <div className="card">
-              <h3>แจ้งเตือน Lot ใกล้หมดอายุ (≤ 90 วัน — เรียงตาม FEFO)</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th>ชื่อยา</th>
-                    <th>Lot No.</th>
-                    <th>คลัง / Ward</th>
-                    <th>วันหมดอายุ</th>
-                    <th>คงเหลือ (วัน)</th>
-                    <th>จำนวน</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {dashboard.near_expiry_lots.map((lot) => (
-                    <tr key={lot.lot_id}>
-                      <td>{lot.drug_name}</td>
-                      <td className="mono">{lot.lot_number}</td>
-                      <td>{lot.location_code}</td>
-                      <td>{lot.expiry_date}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            lot.days_until_expiry <= 30 ? "badge-danger" : "badge-warn"
-                          }`}
-                        >
-                          {lot.days_until_expiry} วัน
-                        </span>
-                      </td>
-                      <td>{lot.qty_on_hand}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>
+                    รายการแนะนำสั่งซื้อ (ต่ำกว่า Min-Stock) • มูลค่าคลังรวม ฿
+                    {compliance.total_inventory_value_thb.toLocaleString()}
+                  </h3>
+                  <button
+                    className="btn btn-outline btn-sm"
+                    onClick={() =>
+                      exportCsv(
+                        "gjsoftware_po_reorder.csv",
+                        ["รหัส 24 หลัก", "ชื่อยา", "คงเหลือ", "Min", "Max", "แนะนำสั่งซื้อ", "งบประมาณ (บาท)"],
+                        compliance.reorder_suggestions.map((r) => [
+                          r.code_24,
+                          r.drug_name,
+                          r.on_hand,
+                          r.min_stock,
+                          r.max_stock,
+                          r.suggested_order_qty,
+                          r.estimated_cost_thb,
+                        ])
+                      )
+                    }
+                  >
+                    <Download size={14} /> ส่งออก CSV (PO)
+                  </button>
+                </div>
+                {compliance.reorder_suggestions.length === 0 ? (
+                  <div className="empty-state">สต็อกยาทุกรายการอยู่ในเกณฑ์ Min-Max ปกติ</div>
+                ) : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>รหัส 24 หลัก</th>
+                          <th>ชื่อยา</th>
+                          <th>คงเหลือ / Min–Max</th>
+                          <th>แนะนำสั่งซื้อ</th>
+                          <th>งบประมาณประมาณการ</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {compliance.reorder_suggestions.map((r) => (
+                          <tr key={r.drug_id}>
+                            <td className="mono">{r.code_24}</td>
+                            <td><strong>{r.drug_name}</strong></td>
+                            <td>
+                              <strong style={{ color: "var(--critical)" }}>{r.on_hand}</strong> /{" "}
+                              {r.min_stock}–{r.max_stock}
+                            </td>
+                            <td><strong>{r.suggested_order_qty}</strong></td>
+                            <td>฿{r.estimated_cost_thb.toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
-        {tab === "drugs" && (
-          <>
-            {(user.role === "admin" || user.role === "pharmacist") && (
-              <div className="card">
-                <h3>เพิ่มรายการยาใหม่เข้า Hospital Drug Master</h3>
-                <div className="form-grid">
+          {tab === "audit" && audit && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>ประวัติการตรวจสอบย้อนหลัง (Immutable Audit Log)</h2>
+                  <p>เชื่อมโยงทุกธุรกรรมด้วย SHA-256 Hash Chain เพื่อป้องกันการแก้ไขย้อนหลัง</p>
+                </div>
+                <span className={`badge ${audit.chain_valid ? "b-ok" : "b-danger"}`}>
+                  {audit.chain_valid ? "Hash Chain ถูกต้องสมบูรณ์" : "พบการแก้ไขข้อมูล"}
+                </span>
+              </div>
+
+              <div className="sheet">
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>วันเวลา</th>
+                        <th>ผู้ดำเนินการ / Co-signer</th>
+                        <th>เหตุการณ์</th>
+                        <th>รายละเอียด</th>
+                        <th>Hash</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {audit.entries.map((entry) => (
+                        <tr key={entry.id}>
+                          <td className="mono">
+                            {new Date(entry.timestamp).toLocaleString("th-TH")}
+                          </td>
+                          <td>
+                            {entry.actor}
+                            {entry.co_signer ? ` + ${entry.co_signer}` : ""}
+                          </td>
+                          <td>
+                            <span className="badge b-neutral">{entry.action}</span>
+                          </td>
+                          <td>{entry.details}</td>
+                          <td className="mono">{entry.entry_hash.slice(0, 12)}…</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "packages" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>โครงสร้างแพ็กเกจ GJSoftware</h2>
+                  <p>ต่อยอดจากโมเดลไม่จำกัดจำนวนเครื่อง อัปเกรดจ่ายเฉพาะส่วนต่างสำหรับสถานพยาบาลทุกระดับ</p>
+                </div>
+              </div>
+              <div className="pkg-grid">
+                {packages.map((pkg) => (
+                  <div className="pkg-card" key={pkg.code}>
+                    <span className="badge b-ok">{pkg.comparable_cw}</span>
+                    <h3 style={{ margin: "6px 0 4px" }}>{pkg.name}</h3>
+                    <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
+                      {pkg.target_facility}
+                    </div>
+                    <div style={{ fontSize: "0.82rem", fontWeight: 600, marginTop: 4 }}>
+                      {pkg.pricing_note}
+                    </div>
+                    <ul>
+                      {pkg.features.map((f) => (
+                        <li key={f}>{f}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Slide-over drawers for clean, focused data entry */}
+      {drawer && (
+        <div className="drawer-backdrop no-print" onClick={() => setDrawer(null)}>
+          <div className="drawer" onClick={(e) => e.stopPropagation()}>
+            {drawer === "new-rx" && (
+              <form onSubmit={(e) => void handleCreateRx(e)}>
+                <div className="drawer-head">
+                  <h3>สั่งจ่ายยาใหม่ (e-Prescription)</h3>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>HN ผู้ป่วย</label>
+                    <input
+                      className="input"
+                      value={rxForm.patient_hn}
+                      onChange={(e) => setRxForm({ ...rxForm, patient_hn: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>ชื่อ-นามสกุลผู้ป่วย</label>
+                    <input
+                      className="input"
+                      value={rxForm.patient_name}
+                      onChange={(e) => setRxForm({ ...rxForm, patient_name: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>แผนก</label>
+                    <select
+                      className="select"
+                      value={rxForm.visit_type}
+                      onChange={(e) => setRxForm({ ...rxForm, visit_type: e.target.value })}
+                    >
+                      <option value="OPD">OPD (ผู้ป่วยนอก)</option>
+                      <option value="IPD">IPD (ผู้ป่วยใน)</option>
+                      <option value="ER">ER (ฉุกเฉิน)</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>สิทธิ์การรักษา</label>
+                    <select
+                      className="select"
+                      value={rxForm.coverage_scheme}
+                      onChange={(e) => setRxForm({ ...rxForm, coverage_scheme: e.target.value })}
+                    >
+                      <option value="UC">UC (บัตรทอง)</option>
+                      <option value="SSS">SSS (ประกันสังคม)</option>
+                      <option value="OFC">OFC (ข้าราชการ)</option>
+                      <option value="SELF">ชำระเงินเอง</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="field">
+                  <label>ประวัติแพ้ยา (คั่นด้วยจุลภาค)</label>
+                  <input
+                    className="input"
+                    value={rxForm.allergies}
+                    onChange={(e) => setRxForm({ ...rxForm, allergies: e.target.value })}
+                    placeholder="เช่น Penicillin, Sulfa"
+                  />
+                </div>
+                <div className="field">
+                  <label>รายการยา</label>
+                  <select
+                    className="select"
+                    value={rxForm.drug_id}
+                    onChange={(e) => setRxForm({ ...rxForm, drug_id: e.target.value })}
+                  >
+                    {drugs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.generic_name} {d.strength}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>จำนวน</label>
+                    <input
+                      className="input"
+                      type="number"
+                      min={1}
+                      value={rxForm.quantity}
+                      onChange={(e) =>
+                        setRxForm({ ...rxForm, quantity: Number(e.target.value) || 1 })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>หอผู้ป่วย (ถ้าเป็น IPD)</label>
+                    <input
+                      className="input"
+                      value={rxForm.ward_code}
+                      onChange={(e) => setRxForm({ ...rxForm, ward_code: e.target.value })}
+                      placeholder="เช่น WARD-ICU"
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>วิธีใช้ยา (Sig)</label>
+                  <input
+                    className="input"
+                    value={rxForm.dosage_instruction}
+                    onChange={(e) => setRxForm({ ...rxForm, dosage_instruction: e.target.value })}
+                    required
+                  />
+                </div>
+                <button className="btn btn-primary" style={{ width: "100%", marginTop: 8 }}>
+                  ส่งใบสั่งยาเข้าห้องยา
+                </button>
+              </form>
+            )}
+
+            {drawer === "new-lot" && (
+              <form onSubmit={(e) => void handleReceiveLot(e)}>
+                <div className="drawer-head">
+                  <h3>รับยาเข้าคลัง (GRN)</h3>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="field">
+                  <label>รายการยา</label>
+                  <select
+                    className="select"
+                    value={grnForm.drug_id}
+                    onChange={(e) => setGrnForm({ ...grnForm, drug_id: e.target.value })}
+                  >
+                    {drugs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.generic_name} {d.strength}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>คลังปลายทาง</label>
+                    <input
+                      className="input"
+                      value={grnForm.location_code}
+                      onChange={(e) => setGrnForm({ ...grnForm, location_code: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>จำนวน (หน่วยย่อย)</label>
+                    <input
+                      className="input"
+                      type="number"
+                      min={1}
+                      value={grnForm.qty_on_hand}
+                      onChange={(e) =>
+                        setGrnForm({ ...grnForm, qty_on_hand: Number(e.target.value) || 1 })
+                      }
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>เลข Lot</label>
+                    <input
+                      className="input"
+                      value={grnForm.lot_number}
+                      onChange={(e) => setGrnForm({ ...grnForm, lot_number: e.target.value })}
+                      placeholder="LOT-2026-Z1"
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>วันหมดอายุ</label>
+                    <input
+                      className="input"
+                      type="date"
+                      value={grnForm.expiry_date}
+                      onChange={(e) => setGrnForm({ ...grnForm, expiry_date: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>บริษัทผู้จำหน่าย</label>
+                  <input
+                    className="input"
+                    value={grnForm.vendor}
+                    onChange={(e) => setGrnForm({ ...grnForm, vendor: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label>Unit Barcode</label>
+                  <input
+                    className="input"
+                    value={grnForm.unit_barcode}
+                    onChange={(e) => setGrnForm({ ...grnForm, unit_barcode: e.target.value })}
+                    placeholder="GJ-LOT-..."
+                    required
+                  />
+                </div>
+                <button className="btn btn-primary" style={{ width: "100%", marginTop: 8 }}>
+                  บันทึกรับยาเข้าคลัง
+                </button>
+              </form>
+            )}
+
+            {drawer === "new-transfer" && (
+              <form onSubmit={(e) => void handleCreateTransfer(e)}>
+                <div className="drawer-head">
+                  <h3>สร้างใบเบิกยาระหว่างแผนก</h3>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="field">
+                  <label>รายการยา</label>
+                  <select
+                    className="select"
+                    value={transferForm.drug_id}
+                    onChange={(e) => setTransferForm({ ...transferForm, drug_id: e.target.value })}
+                  >
+                    {drugs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.generic_name} {d.strength}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>จากคลัง</label>
+                    <input
+                      className="input"
+                      value={transferForm.from_location}
+                      onChange={(e) =>
+                        setTransferForm({ ...transferForm, from_location: e.target.value })
+                      }
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label>ไปยังหอผู้ป่วย / ห้องยา</label>
+                    <input
+                      className="input"
+                      value={transferForm.to_location}
+                      onChange={(e) =>
+                        setTransferForm({ ...transferForm, to_location: e.target.value })
+                      }
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>จำนวนที่เบิก</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    value={transferForm.quantity}
+                    onChange={(e) =>
+                      setTransferForm({ ...transferForm, quantity: Number(e.target.value) || 1 })
+                    }
+                    required
+                  />
+                </div>
+                <button className="btn btn-primary" style={{ width: "100%", marginTop: 8 }}>
+                  ส่งคำขอเบิกยา
+                </button>
+              </form>
+            )}
+
+            {drawer === "new-drug" && (
+              <form onSubmit={(e) => void handleCreateDrug(e)}>
+                <div className="drawer-head">
+                  <h3>เพิ่มรายการยาใหม่</h3>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawer(null)}>
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="field-row">
                   <div className="field">
                     <label>รหัส 24 หลัก</label>
                     <input
+                      className="input"
                       value={newDrug.code_24}
                       onChange={(e) => setNewDrug({ ...newDrug, code_24: e.target.value })}
-                      placeholder="101190000900..."
+                      required
                     />
                   </div>
                   <div className="field">
                     <label>รหัส TMT</label>
                     <input
+                      className="input"
                       value={newDrug.tmt_code}
                       onChange={(e) => setNewDrug({ ...newDrug, tmt_code: e.target.value })}
-                      placeholder="TMT-882100"
+                      required
                     />
                   </div>
+                </div>
+                <div className="field-row">
                   <div className="field">
                     <label>Generic Name</label>
                     <input
+                      className="input"
                       value={newDrug.generic_name}
                       onChange={(e) => setNewDrug({ ...newDrug, generic_name: e.target.value })}
-                      placeholder="Metformin"
+                      required
                     />
                   </div>
                   <div className="field">
                     <label>Brand Name</label>
                     <input
+                      className="input"
                       value={newDrug.brand_name}
                       onChange={(e) => setNewDrug({ ...newDrug, brand_name: e.target.value })}
-                      placeholder="Glucophage"
+                      required
                     />
                   </div>
+                </div>
+                <div className="field-row">
                   <div className="field">
                     <label>ความแรง</label>
                     <input
+                      className="input"
                       value={newDrug.strength}
                       onChange={(e) => setNewDrug({ ...newDrug, strength: e.target.value })}
                     />
@@ -655,50 +1748,54 @@ export default function App() {
                   <div className="field">
                     <label>บาร์โค้ด</label>
                     <input
+                      className="input"
                       value={newDrug.barcode}
                       onChange={(e) => setNewDrug({ ...newDrug, barcode: e.target.value })}
-                      placeholder="8850100000999"
+                    />
+                  </div>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>Min Stock</label>
+                    <input
+                      className="input"
+                      type="number"
+                      value={newDrug.min_stock}
+                      onChange={(e) =>
+                        setNewDrug({ ...newDrug, min_stock: Number(e.target.value) || 0 })
+                      }
                     />
                   </div>
                   <div className="field">
-                    <label>Min / Max Stock</label>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input
-                        type="number"
-                        value={newDrug.min_stock}
-                        onChange={(e) =>
-                          setNewDrug({ ...newDrug, min_stock: Number(e.target.value) || 0 })
-                        }
-                        style={{ width: "50%" }}
-                      />
-                      <input
-                        type="number"
-                        value={newDrug.max_stock}
-                        onChange={(e) =>
-                          setNewDrug({ ...newDrug, max_stock: Number(e.target.value) || 0 })
-                        }
-                        style={{ width: "50%" }}
-                      />
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>กลุ่มยาควบคุม</label>
-                    <select
-                      value={newDrug.controlled_schedule}
+                    <label>Max Stock</label>
+                    <input
+                      className="input"
+                      type="number"
+                      value={newDrug.max_stock}
                       onChange={(e) =>
-                        setNewDrug({
-                          ...newDrug,
-                          controlled_schedule: e.target.value as ControlledSchedule,
-                        })
+                        setNewDrug({ ...newDrug, max_stock: Number(e.target.value) || 0 })
                       }
-                    >
-                      <option value="none">ยาปกติ</option>
-                      <option value="narcotic_ys2">ยาเสพติด (ย.ส.2)</option>
-                      <option value="psychotropic_wj2">วัตถุออกฤทธิ์ (ว.จ.2)</option>
-                    </select>
+                    />
                   </div>
                 </div>
-                <div className="toolbar" style={{ marginBottom: 0 }}>
+                <div className="field">
+                  <label>กลุ่มยาควบคุม</label>
+                  <select
+                    className="select"
+                    value={newDrug.controlled_schedule}
+                    onChange={(e) =>
+                      setNewDrug({
+                        ...newDrug,
+                        controlled_schedule: e.target.value as ControlledSchedule,
+                      })
+                    }
+                  >
+                    <option value="none">ยาปกติ</option>
+                    <option value="narcotic_ys2">ยาเสพติด (ย.ส.2)</option>
+                    <option value="psychotropic_wj2">วัตถุออกฤทธิ์ (ว.จ.2)</option>
+                  </select>
+                </div>
+                <div className="filter-row" style={{ marginBottom: 14 }}>
                   <label>
                     <input
                       type="checkbox"
@@ -725,764 +1822,87 @@ export default function App() {
                     />{" "}
                     Cold Chain
                   </label>
-                  <button className="btn btn-primary" onClick={() => void handleCreateDrug()}>
-                    บันทึกรายการยา
-                  </button>
                 </div>
-              </div>
-            )}
-
-            <div className="card">
-              <div className="toolbar">
-                <h3 style={{ margin: 0, marginRight: "auto" }}>
-                  Hospital Drug Master ({filteredDrugs.length} รายการ)
-                </h3>
-                <input
-                  value={drugFilter}
-                  onChange={(e) => setDrugFilter(e.target.value)}
-                  placeholder="ค้นหาชื่อยา / TMT / รหัส 24 หลัก"
-                />
-              </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>TMT / 24 หลัก</th>
-                    <th>Generic / Brand</th>
-                    <th>รูปแบบ / ความแรง</th>
-                    <th>Min–Max / ต้นทุน</th>
-                    <th>แท็กความปลอดภัย</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredDrugs.map((d) => (
-                    <tr key={d.id}>
-                      <td className="mono">
-                        <div>{d.tmt_code}</div>
-                        <div style={{ color: "var(--muted)" }}>{d.code_24}</div>
-                      </td>
-                      <td>
-                        <strong>{d.generic_name}</strong>
-                        <div style={{ color: "var(--muted)" }}>{d.brand_name}</div>
-                      </td>
-                      <td>
-                        {d.dosage_form} {d.strength}
-                      </td>
-                      <td>
-                        {d.min_stock}–{d.max_stock} {d.base_unit} (฿{d.unit_cost_thb})
-                      </td>
-                      <td>
-                        {d.is_had && <span className="badge badge-danger">HAD</span>}
-                        {d.is_lasa && <span className="badge badge-warn">LASA</span>}
-                        {d.is_cold_chain && <span className="badge badge-neutral">Cold Chain</span>}
-                        {d.controlled_schedule !== "none" && (
-                          <span className="badge badge-danger">
-                            {d.controlled_schedule === "narcotic_ys2" ? "ย.ส.2" : "ว.จ.2"}
-                          </span>
-                        )}
-                        <span className="badge badge-ok">บัญชี {d.nlem_category}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {tab === "lots" && (
-          <>
-            <div className="card">
-              <h3>รับยาเข้าคลัง (GRN — Goods Receipt Note)</h3>
-              <div className="form-grid">
-                <div className="field">
-                  <label>รายการยา</label>
-                  <select
-                    value={grnForm.drug_id}
-                    onChange={(e) => setGrnForm({ ...grnForm, drug_id: e.target.value })}
-                  >
-                    {drugs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.generic_name} {d.strength}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>คลังปลายทาง</label>
-                  <input
-                    value={grnForm.location_code}
-                    onChange={(e) => setGrnForm({ ...grnForm, location_code: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label>Lot No.</label>
-                  <input
-                    value={grnForm.lot_number}
-                    onChange={(e) => setGrnForm({ ...grnForm, lot_number: e.target.value })}
-                    placeholder="LOT-2026-Z1"
-                  />
-                </div>
-                <div className="field">
-                  <label>ผู้จำหน่าย (Vendor)</label>
-                  <input
-                    value={grnForm.vendor}
-                    onChange={(e) => setGrnForm({ ...grnForm, vendor: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label>วันหมดอายุ</label>
-                  <input
-                    type="date"
-                    value={grnForm.expiry_date}
-                    onChange={(e) => setGrnForm({ ...grnForm, expiry_date: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label>จำนวน (หน่วยย่อย)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={grnForm.qty_on_hand}
-                    onChange={(e) =>
-                      setGrnForm({ ...grnForm, qty_on_hand: Number(e.target.value) || 1 })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label>Unit Barcode</label>
-                  <input
-                    value={grnForm.unit_barcode}
-                    onChange={(e) => setGrnForm({ ...grnForm, unit_barcode: e.target.value })}
-                    placeholder="GJ-LOT-..."
-                  />
-                </div>
-              </div>
-              <button className="btn btn-primary" onClick={() => void handleReceiveLot()}>
-                บันทึกรับเข้าสต็อก
-              </button>
-            </div>
-
-            <div className="card">
-              <h3>Drug Recall Traceability & Quarantine</h3>
-              <div className="toolbar">
-                <input
-                  value={recallQuery}
-                  onChange={(e) => setRecallQuery(e.target.value)}
-                  placeholder="ระบุเลข Lot เช่น AMOX-2026-B7"
-                  style={{ minWidth: 220 }}
-                />
-                <input
-                  value={recallReason}
-                  onChange={(e) => setRecallReason(e.target.value)}
-                  placeholder="เหตุผลการเรียกคืน"
-                  style={{ minWidth: 220 }}
-                />
-                <button className="btn btn-primary" onClick={() => void handleRecallSearch()}>
-                  <Search size={15} /> ตรวจสอบย้อนกลับ
+                <button className="btn btn-primary" style={{ width: "100%" }}>
+                  บันทึกรายการยา
                 </button>
-                {(user.role === "admin" || user.role === "pharmacist") && (
-                  <button
-                    className="btn btn-danger"
-                    onClick={() => void handleQuarantineRecall()}
-                  >
-                    <AlertTriangle size={15} /> สั่งกักกัน / เรียกคืน Lot นี้
-                  </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {printRx && (
+        <div className="modal-backdrop" onClick={() => setPrintRx(null)}>
+          <div className="label-sheet" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong>โรงพยาบาล GJSoftware — ฉลากยา</strong>
+              <span className="mono">{printRx.rx_no}</span>
+            </div>
+            <div
+              style={{
+                fontSize: "0.86rem",
+                margin: "8px 0",
+                borderBottom: "1px dashed #94a3b8",
+                paddingBottom: 8,
+              }}
+            >
+              <div>
+                <strong>ผู้ป่วย:</strong> {printRx.patient_name} ({printRx.patient_hn})
+              </div>
+              <div>
+                <strong>สิทธิ์:</strong> {printRx.coverage_scheme} • <strong>แผนก:</strong>{" "}
+                {printRx.visit_type} {printRx.ward_code ?? ""}
+              </div>
+            </div>
+            {printRx.items.map((it) => (
+              <div key={it.drug_id} style={{ marginBottom: 10 }}>
+                <div style={{ fontWeight: 700, fontSize: "1rem" }}>
+                  {it.drug_name} — จำนวน {it.quantity}
+                </div>
+                <div style={{ fontSize: "0.9rem", marginTop: 2 }}>{it.dosage_instruction}</div>
+                <div className="mono" style={{ color: "var(--muted)", marginTop: 4 }}>
+                  LOT: {it.allocated_lot_number ?? "รอจัด Lot"}
+                </div>
+                {it.requires_dual_signoff && (
+                  <div className="badge b-danger" style={{ marginTop: 4 }}>
+                    ยาควบคุมพิเศษ / High-Alert Drug (HAD)
+                  </div>
                 )}
               </div>
-              {recallResult && (
-                <div>
-                  <p>
-                    คงเหลือในคลัง <strong>{recallResult.total_remaining_units}</strong> หน่วย |
-                    จ่ายให้ผู้ป่วยแล้ว <strong>{recallResult.total_dispensed_units}</strong> หน่วย
-                  </p>
-                  {recallResult.dispensed_patients.length > 0 && (
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Rx No.</th>
-                          <th>HN</th>
-                          <th>ผู้ป่วย</th>
-                          <th>ยา</th>
-                          <th>จำนวน</th>
-                          <th>สถานะ</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {recallResult.dispensed_patients.map((pt) => (
-                          <tr key={`${pt.rx_no}-${pt.patient_hn}`}>
-                            <td className="mono">{pt.rx_no}</td>
-                            <td className="mono">{pt.patient_hn}</td>
-                            <td>{pt.patient_name}</td>
-                            <td>{pt.drug_name}</td>
-                            <td>{pt.quantity}</td>
-                            <td>
-                              <span className="badge badge-warn">{pt.status}</span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="card">
-              <h3>รายการ Lot ทั้งหมด (เรียงตาม FEFO)</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th>ยา</th>
-                    <th>Lot No. / Barcode</th>
-                    <th>คลัง / Ward</th>
-                    <th>ผู้จำหน่าย</th>
-                    <th>วันหมดอายุ</th>
-                    <th>คงเหลือ</th>
-                    <th>สถานะ</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {lots.map((l) => (
-                    <tr key={l.id}>
-                      <td>{drugNameById(l.drug_id)}</td>
-                      <td className="mono">
-                        <div>{l.lot_number}</div>
-                        <div style={{ color: "var(--muted)" }}>{l.unit_barcode}</div>
-                      </td>
-                      <td>{l.location_code}</td>
-                      <td>{l.vendor}</td>
-                      <td>{l.expiry_date}</td>
-                      <td>{l.qty_on_hand}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            l.status === "active"
-                              ? "badge-ok"
-                              : l.status === "recalled"
-                              ? "badge-danger"
-                              : "badge-neutral"
-                          }`}
-                        >
-                          {l.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {tab === "dispensing" && (
-          <>
-            {(user.role === "admin" || user.role === "doctor" || user.role === "pharmacist") && (
-              <div className="card">
-                <h3>สร้างใบสั่งยา e-Prescription (ตรวจแพ้ยา + DDI + HAD อัตโนมัติ)</h3>
-                <div className="form-grid">
-                  <div className="field">
-                    <label>HN ผู้ป่วย</label>
-                    <input
-                      value={rxForm.patient_hn}
-                      onChange={(e) => setRxForm({ ...rxForm, patient_hn: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>ชื่อผู้ป่วย</label>
-                    <input
-                      value={rxForm.patient_name}
-                      onChange={(e) => setRxForm({ ...rxForm, patient_name: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>ประเภท / สิทธิ์</label>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <select
-                        value={rxForm.visit_type}
-                        onChange={(e) => setRxForm({ ...rxForm, visit_type: e.target.value })}
-                        style={{ width: "50%" }}
-                      >
-                        <option value="OPD">OPD</option>
-                        <option value="IPD">IPD</option>
-                        <option value="ER">ER</option>
-                      </select>
-                      <select
-                        value={rxForm.coverage_scheme}
-                        onChange={(e) =>
-                          setRxForm({ ...rxForm, coverage_scheme: e.target.value })
-                        }
-                        style={{ width: "50%" }}
-                      >
-                        <option value="UC">UC (บัตรทอง)</option>
-                        <option value="SSS">SSS (ประกันสังคม)</option>
-                        <option value="OFC">OFC (ข้าราชการ)</option>
-                        <option value="SELF">ชำระเอง</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>ประวัติแพ้ยา (คั่นด้วยจุลภาค)</label>
-                    <input
-                      value={rxForm.allergies}
-                      onChange={(e) => setRxForm({ ...rxForm, allergies: e.target.value })}
-                      placeholder="เช่น Penicillin, Sulfa"
-                    />
-                  </div>
-                  <div className="field">
-                    <label>รายการยา</label>
-                    <select
-                      value={rxForm.drug_id}
-                      onChange={(e) => setRxForm({ ...rxForm, drug_id: e.target.value })}
-                    >
-                      {drugs.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.generic_name} {d.strength}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>จำนวน / วิธีใช้</label>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input
-                        type="number"
-                        min={1}
-                        value={rxForm.quantity}
-                        onChange={(e) =>
-                          setRxForm({ ...rxForm, quantity: Number(e.target.value) || 1 })
-                        }
-                        style={{ width: 75 }}
-                      />
-                      <input
-                        value={rxForm.dosage_instruction}
-                        onChange={(e) =>
-                          setRxForm({ ...rxForm, dosage_instruction: e.target.value })
-                        }
-                        style={{ flex: 1 }}
-                      />
-                    </div>
-                  </div>
-                </div>
-                <button className="btn btn-primary" onClick={() => void handleCreateRx()}>
-                  ส่งใบสั่งยาเข้าห้องยา
-                </button>
-              </div>
-            )}
-
-            <div className="card">
-              <h3>Closed-Loop Dispensing (Ordered → Verified → Packed → Dispensed → Administered)</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Rx No. / HN</th>
-                    <th>ผู้ป่วย / สิทธิ์</th>
-                    <th>รายการยา & Lot</th>
-                    <th>Safety Alerts</th>
-                    <th>สถานะ</th>
-                    <th>ดำเนินการ</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {prescriptions.map((rx) => (
-                    <tr key={rx.id}>
-                      <td className="mono">
-                        <div>{rx.rx_no}</div>
-                        <div>{rx.patient_hn}</div>
-                      </td>
-                      <td>
-                        <div>{rx.patient_name}</div>
-                        <div style={{ color: "var(--muted)" }}>
-                          {rx.visit_type} {rx.ward_code ? `(${rx.ward_code})` : ""} •{" "}
-                          {rx.coverage_scheme}
-                        </div>
-                      </td>
-                      <td>
-                        {rx.items.map((item) => (
-                          <div key={item.drug_id}>
-                            {item.drug_name} x{item.quantity}
-                            {item.allocated_lot_number && (
-                              <span className="mono" style={{ color: "var(--muted)" }}>
-                                {" "}
-                                [{item.allocated_lot_number}]
-                              </span>
-                            )}
-                          </div>
-                        ))}
-                      </td>
-                      <td>
-                        {rx.safety_alerts.length === 0 ? (
-                          <span className="badge badge-ok">ผ่าน</span>
-                        ) : (
-                          rx.safety_alerts.map((al, i) => (
-                            <div
-                              key={i}
-                              className={`badge ${
-                                al.severity === "critical" ? "badge-danger" : "badge-warn"
-                              }`}
-                            >
-                              {al.message}
-                            </div>
-                          ))
-                        )}
-                      </td>
-                      <td>
-                        <span className="badge badge-neutral">{rx.status}</span>
-                      </td>
-                      <td>
-                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                          {rx.status !== "administered" && (
-                            <button
-                              className="btn btn-primary"
-                              onClick={() => void handleAdvanceRx(rx)}
-                            >
-                              เลื่อนขั้นตอน
-                            </button>
-                          )}
-                          <button className="btn btn-outline" onClick={() => setPrintRx(rx)}>
-                            <Printer size={14} /> ฉลากยา
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {tab === "transfers" && (
-          <>
-            <div className="card">
-              <h3>สร้างใบเบิกยาระหว่างคลัง / หอผู้ป่วย (Internal Supply Chain)</h3>
-              <div className="toolbar">
-                <select
-                  value={transferForm.drug_id}
-                  onChange={(e) => setTransferForm({ ...transferForm, drug_id: e.target.value })}
-                >
-                  {drugs.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.generic_name} {d.strength}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={transferForm.from_location}
-                  onChange={(e) =>
-                    setTransferForm({ ...transferForm, from_location: e.target.value })
-                  }
-                  placeholder="จากคลัง"
-                />
-                <input
-                  value={transferForm.to_location}
-                  onChange={(e) =>
-                    setTransferForm({ ...transferForm, to_location: e.target.value })
-                  }
-                  placeholder="ไปยัง Ward"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={transferForm.quantity}
-                  onChange={(e) =>
-                    setTransferForm({ ...transferForm, quantity: Number(e.target.value) || 1 })
-                  }
-                  style={{ width: 90 }}
-                />
-                <button className="btn btn-primary" onClick={() => void handleCreateTransfer()}>
-                  ส่งใบเบิกยา
-                </button>
-              </div>
-            </div>
-
-            <div className="card">
-              <h3>สถานะใบเบิก-โอนยาทั้งหมด</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th>เลขที่ใบเบิก</th>
-                    <th>ยา</th>
-                    <th>เส้นทาง</th>
-                    <th>จำนวน / Lot (FEFO)</th>
-                    <th>สถานะ</th>
-                    <th>ดำเนินการ</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {transfers.map((tr) => (
-                    <tr key={tr.id}>
-                      <td className="mono">{tr.transfer_no}</td>
-                      <td>{tr.drug_name}</td>
-                      <td>
-                        {tr.from_location} → {tr.to_location}
-                      </td>
-                      <td>
-                        {tr.quantity}{" "}
-                        {tr.lot_number && <span className="mono">({tr.lot_number})</span>}
-                      </td>
-                      <td>
-                        <span className="badge badge-warn">{tr.status}</span>
-                      </td>
-                      <td>
-                        {tr.status !== "received" && (
-                          <button
-                            className="btn btn-primary"
-                            onClick={() => void handleAdvanceTransfer(tr.id)}
-                          >
-                            เลื่อนสถานะ
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {tab === "reports" && compliance && (
-          <>
-            <div className="card">
-              <div className="toolbar">
-                <h3 style={{ margin: 0, marginRight: "auto" }}>
-                  รายงานยาเสพติด / วัตถุออกฤทธิ์ (อย. ย.ส.2 / ว.จ.2)
-                </h3>
-                <button
-                  className="btn btn-outline"
-                  onClick={() =>
-                    exportCsv(
-                      "gjsoftware_fda_controlled_drugs.csv",
-                      ["Rx No", "HN", "ผู้ป่วย", "ชื่อยา", "กลุ่ม", "Lot", "จำนวน", "ผู้จ่าย", "Co-signer", "สถานะ"],
-                      compliance.controlled_dispense_log.map((r) => [
-                        r.rx_no,
-                        r.patient_hn,
-                        r.patient_name,
-                        r.drug_name,
-                        r.schedule,
-                        r.lot_number ?? "",
-                        r.quantity,
-                        r.dispensed_by ?? "",
-                        r.co_signer ?? "",
-                        r.status,
-                      ])
-                    )
-                  }
-                >
-                  <Download size={14} /> Export CSV (อย.)
-                </button>
-              </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Rx No. / HN</th>
-                    <th>ผู้ป่วย</th>
-                    <th>ยา / Lot</th>
-                    <th>จำนวน</th>
-                    <th>ผู้จ่าย + Co-signer</th>
-                    <th>สถานะ</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {compliance.controlled_dispense_log.map((r, i) => (
-                    <tr key={`${r.rx_no}-${i}`}>
-                      <td className="mono">
-                        {r.rx_no} / {r.patient_hn}
-                      </td>
-                      <td>{r.patient_name}</td>
-                      <td>
-                        {r.drug_name} <span className="mono">{r.lot_number ?? ""}</span>
-                      </td>
-                      <td>{r.quantity}</td>
-                      <td>
-                        {r.dispensed_by ?? "-"} {r.co_signer ? `+ ${r.co_signer}` : ""}
-                      </td>
-                      <td>
-                        <span className="badge badge-ok">{r.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="card">
-              <div className="toolbar">
-                <h3 style={{ margin: 0, marginRight: "auto" }}>
-                  ประมวลผลสั่งซื้ออัตโนมัติ (Min-Max Reorder PO) — มูลค่าคลังรวม ฿
-                  {compliance.total_inventory_value_thb.toLocaleString()}
-                </h3>
-                <button
-                  className="btn btn-outline"
-                  onClick={() =>
-                    exportCsv(
-                      "gjsoftware_po_reorder.csv",
-                      ["รหัส 24 หลัก", "ชื่อยา", "คงเหลือ", "Min", "Max", "แนะนำสั่งซื้อ", "งบประมาณ (บาท)"],
-                      compliance.reorder_suggestions.map((r) => [
-                        r.code_24,
-                        r.drug_name,
-                        r.on_hand,
-                        r.min_stock,
-                        r.max_stock,
-                        r.suggested_order_qty,
-                        r.estimated_cost_thb,
-                      ])
-                    )
-                  }
-                >
-                  <Download size={14} /> Export CSV (PO)
-                </button>
-              </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>รหัส 24 หลัก</th>
-                    <th>ชื่อยา</th>
-                    <th>คงเหลือ / Min–Max</th>
-                    <th>จำนวนแนะนำสั่งซื้อ</th>
-                    <th>มูลค่าประมาณการ</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {compliance.reorder_suggestions.map((r) => (
-                    <tr key={r.drug_id}>
-                      <td className="mono">{r.code_24}</td>
-                      <td>{r.drug_name}</td>
-                      <td>
-                        <strong style={{ color: "var(--danger)" }}>{r.on_hand}</strong> /{" "}
-                        {r.min_stock}–{r.max_stock}
-                      </td>
-                      <td>
-                        <strong>{r.suggested_order_qty}</strong>
-                      </td>
-                      <td>฿{r.estimated_cost_thb.toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {tab === "audit" && audit && (
-          <div className="card">
-            <h3>
-              Immutable Audit Log (SHA-256 Hash Chain){" "}
-              <span className={`badge ${audit.chain_valid ? "badge-ok" : "badge-danger"}`}>
-                {audit.chain_valid ? "CHAIN VALID" : "BROKEN"}
-              </span>
-            </h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>เวลา</th>
-                  <th>ผู้ดำเนินการ / Co-signer</th>
-                  <th>การกระทำ</th>
-                  <th>รายละเอียด</th>
-                  <th>Hash (ย่อ)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {audit.entries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="mono">
-                      {new Date(entry.timestamp).toLocaleString("th-TH")}
-                    </td>
-                    <td>
-                      {entry.actor}
-                      {entry.co_signer ? ` + ${entry.co_signer}` : ""}
-                    </td>
-                    <td>
-                      <span className="badge badge-neutral">{entry.action}</span>
-                    </td>
-                    <td>{entry.details}</td>
-                    <td className="mono">{entry.entry_hash.slice(0, 12)}…</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {tab === "packages" && (
-          <div className="pkg-grid">
-            {packages.map((pkg) => (
-              <div className="pkg-card" key={pkg.code}>
-                <span className="badge badge-ok">{pkg.comparable_cw}</span>
-                <h3 style={{ margin: "4px 0" }}>{pkg.name}</h3>
-                <div style={{ fontSize: "0.85rem", color: "var(--muted)" }}>
-                  {pkg.target_facility}
-                </div>
-                <div style={{ fontSize: "0.82rem", fontWeight: 600 }}>{pkg.pricing_note}</div>
-                <ul>
-                  {pkg.features.map((f) => (
-                    <li key={f}>{f}</li>
-                  ))}
-                </ul>
-              </div>
             ))}
-          </div>
-        )}
-
-        {printRx && (
-          <div className="modal-backdrop">
-            <div className="label-sheet">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong>โรงพยาบาล GJSoftware — ฉลากยา</strong>
-                <span className="mono">{printRx.rx_no}</span>
-              </div>
-              <div style={{ fontSize: "0.86rem", margin: "8px 0", borderBottom: "1px dashed #94a3b8", paddingBottom: 8 }}>
-                <div>
-                  <strong>ผู้ป่วย:</strong> {printRx.patient_name} ({printRx.patient_hn})
-                </div>
-                <div>
-                  <strong>สิทธิ์:</strong> {printRx.coverage_scheme} | <strong>แผนก:</strong>{" "}
-                  {printRx.visit_type} {printRx.ward_code ?? ""}
-                </div>
-              </div>
-              {printRx.items.map((it) => (
-                <div key={it.drug_id} style={{ marginBottom: 10 }}>
-                  <div style={{ fontWeight: 700, fontSize: "1rem" }}>
-                    {it.drug_name} — จำนวน {it.quantity}
-                  </div>
-                  <div style={{ fontSize: "0.9rem", marginTop: 2 }}>{it.dosage_instruction}</div>
-                  <div className="mono" style={{ color: "var(--muted)", marginTop: 4 }}>
-                    LOT: {it.allocated_lot_number ?? "รอจัด Lot"}
-                  </div>
-                  {it.requires_dual_signoff && (
-                    <div className="badge badge-danger" style={{ marginTop: 4 }}>
-                      ยาควบคุมพิเศษ / High-Alert Drug (HAD)
-                    </div>
-                  )}
-                </div>
+            <svg width="100%" height="44" viewBox="0 0 280 44" style={{ marginTop: 4 }}>
+              {Array.from({ length: 42 }).map((_, i) => (
+                <rect
+                  key={i}
+                  x={10 + i * 6.2}
+                  y={2}
+                  width={((printRx.rx_no.charCodeAt(i % printRx.rx_no.length) + i) % 3) + 1.5}
+                  height={30}
+                  fill="#102027"
+                />
               ))}
-              <svg width="100%" height="44" viewBox="0 0 280 44" style={{ marginTop: 4 }}>
-                {Array.from({ length: 42 }).map((_, i) => (
-                  <rect
-                    key={i}
-                    x={10 + i * 6.2}
-                    y={2}
-                    width={((printRx.rx_no.charCodeAt(i % printRx.rx_no.length) + i) % 3) + 1.5}
-                    height={30}
-                    fill="#0f172a"
-                  />
-                ))}
-                <text x="140" y="42" textAnchor="middle" fontSize="10" fontFamily="monospace">
-                  {printRx.rx_no} | {printRx.patient_hn}
-                </text>
-              </svg>
-              <div className="toolbar no-print" style={{ marginTop: 14, marginBottom: 0 }}>
-                <button className="btn btn-primary" onClick={() => window.print()}>
-                  <Printer size={14} /> พิมพ์ฉลากยา
-                </button>
-                <button className="btn btn-outline" onClick={() => setPrintRx(null)}>
-                  ปิดหน้าต่าง
-                </button>
-              </div>
+              <text x="140" y="42" textAnchor="middle" fontSize="10" fontFamily="monospace">
+                {printRx.rx_no} | {printRx.patient_hn}
+              </text>
+            </svg>
+            <div className="filter-row no-print" style={{ marginTop: 14 }}>
+              <button className="btn btn-primary" onClick={() => window.print()}>
+                <Printer size={14} /> พิมพ์ฉลากยา
+              </button>
+              <button className="btn btn-outline" onClick={() => setPrintRx(null)}>
+                ปิดหน้าต่าง
+              </button>
             </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {toast && (
+        <div className={`toast no-print ${toast.kind === "ok" ? "toast-ok" : "toast-err"}`}>
+          {toast.text}
+        </div>
+      )}
     </div>
   );
 }

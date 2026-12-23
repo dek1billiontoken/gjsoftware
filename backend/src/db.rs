@@ -797,6 +797,7 @@ impl PharmacyDb {
         &mut self,
         transfer_id: Uuid,
         actor: &str,
+        actor_role: &UserRole,
         co_signer: Option<&str>,
     ) -> AppResult<WardTransfer> {
         let mut transfer = self
@@ -815,6 +816,26 @@ impl PharmacyDb {
         let Some(next_status) = transfer.status.next() else {
             return Err(AppError::Conflict("transfer already received".into()));
         };
+
+        let step_allowed = match next_status {
+            TransferStatus::Approved => matches!(actor_role, UserRole::Admin | UserRole::Pharmacist),
+            TransferStatus::Picking | TransferStatus::InTransit => matches!(
+                actor_role,
+                UserRole::Admin | UserRole::Pharmacist | UserRole::Storekeeper
+            ),
+            TransferStatus::Received => matches!(
+                actor_role,
+                UserRole::Admin | UserRole::Pharmacist | UserRole::Nurse | UserRole::Storekeeper
+            ),
+            TransferStatus::Requested => true,
+        };
+        if !step_allowed {
+            return Err(AppError::Forbidden(format!(
+                "role '{}' cannot advance transfer to '{}'",
+                actor_role.as_str(),
+                next_status.as_str()
+            )));
+        }
 
         let tx = self.conn.transaction()?;
         match next_status {
@@ -1132,6 +1153,7 @@ impl PharmacyDb {
         &mut self,
         rx_id: Uuid,
         actor: &str,
+        actor_role: &UserRole,
         co_signer: Option<&str>,
     ) -> AppResult<Prescription> {
         let mut rx = self
@@ -1150,6 +1172,28 @@ impl PharmacyDb {
         let Some(next_status) = rx.status.next() else {
             return Err(AppError::Conflict("prescription already administered".into()));
         };
+
+        let step_allowed = match next_status {
+            RxStatus::Verified | RxStatus::Dispensed => {
+                matches!(actor_role, UserRole::Admin | UserRole::Pharmacist)
+            }
+            RxStatus::Packed => matches!(
+                actor_role,
+                UserRole::Admin | UserRole::Pharmacist | UserRole::Storekeeper
+            ),
+            RxStatus::Administered => matches!(
+                actor_role,
+                UserRole::Admin | UserRole::Nurse | UserRole::Doctor | UserRole::Pharmacist
+            ),
+            RxStatus::Ordered => true,
+        };
+        if !step_allowed {
+            return Err(AppError::Forbidden(format!(
+                "role '{}' cannot advance prescription to '{}'",
+                actor_role.as_str(),
+                next_status.as_str()
+            )));
+        }
 
         let requires_dual = rx.items.iter().any(|i| i.requires_dual_signoff);
         let tx = self.conn.transaction()?;
@@ -1521,8 +1565,8 @@ mod tests {
                 "nurse1",
             )
             .unwrap();
-        db.advance_transfer(tr.id, "pharm1", None).unwrap();
-        let picked = db.advance_transfer(tr.id, "store1", None).unwrap();
+        db.advance_transfer(tr.id, "pharm1", &UserRole::Pharmacist, None).unwrap();
+        let picked = db.advance_transfer(tr.id, "store1", &UserRole::Storekeeper, None).unwrap();
         assert_eq!(picked.lot_number.as_deref(), Some("PARA-2025-EXP25"));
         let (valid, _) = db.list_audit_logs().unwrap();
         assert!(valid);
@@ -1585,13 +1629,59 @@ mod tests {
             )
             .unwrap();
         assert!(rx.safety_alerts.iter().any(|a| a.rule == "drug_interaction"));
-        db.advance_prescription(rx.id, "pharm1", None).unwrap();
-        db.advance_prescription(rx.id, "store1", None).unwrap();
+        db.advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, None).unwrap();
+        db.advance_prescription(rx.id, "store1", &UserRole::Storekeeper, None).unwrap();
         // Warfarin is HAD -> requires distinct co-signer
-        assert!(db.advance_prescription(rx.id, "pharm1", Some("pharm1")).is_err());
+        assert!(db.advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, Some("pharm1")).is_err());
         let dispensed = db
-            .advance_prescription(rx.id, "pharm1", Some("pharm2"))
+            .advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, Some("pharm2"))
             .unwrap();
         assert_eq!(dispensed.status, RxStatus::Dispensed);
+    }
+
+    #[test]
+    fn rbac_blocks_unauthorized_workflow_transitions_and_recalled_lots() {
+        let mut db = PharmacyDb::open_in_memory().unwrap();
+        let amox = db
+            .list_drugs()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.generic_name == "Amoxicillin")
+            .unwrap();
+
+        let rx = db
+            .create_prescription(
+                CreatePrescriptionRequest {
+                    patient_hn: "HN555001".into(),
+                    patient_name: "Security Test".into(),
+                    visit_type: "OPD".into(),
+                    ward_code: None,
+                    coverage_scheme: "UC".into(),
+                    allergies: vec![],
+                    items: vec![CreatePrescriptionItemInput {
+                        drug_id: amox.id,
+                        quantity: 10,
+                        dosage_instruction: "TID".into(),
+                    }],
+                },
+                "doctor1",
+            )
+            .unwrap();
+
+        // Nurse cannot verify a prescription
+        assert!(db
+            .advance_prescription(rx.id, "nurse1", &UserRole::Nurse, None)
+            .is_err());
+
+        // Quarantine the only Amoxicillin lot -> Dispense must fail (never dispense recalled stock)
+        db.quarantine_recall("AMOX-2026-B7", "Test Recall", "pharm1")
+            .unwrap();
+        db.advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, None)
+            .unwrap();
+        db.advance_prescription(rx.id, "store1", &UserRole::Storekeeper, None)
+            .unwrap();
+        assert!(db
+            .advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, None)
+            .is_err());
     }
 }
