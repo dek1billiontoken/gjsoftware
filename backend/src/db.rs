@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{hash_password, verify_password, AuthUser, UserRole},
+    dlp::PhiCipher,
     error::{AppError, AppResult},
     models::{
         AuditLogEntry, BarcodeLookupResult, ComplianceReport, ControlledDispenseRecord,
@@ -21,10 +22,11 @@ use crate::{
 pub struct PharmacyDb {
     conn: Connection,
     pub packages: Vec<PackageTier>,
+    phi_cipher: PhiCipher,
 }
 
 impl PharmacyDb {
-    pub fn open(path: &Path) -> AppResult<Self> {
+    pub fn open(path: &Path, phi_secret: &str) -> AppResult<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
@@ -35,6 +37,7 @@ impl PharmacyDb {
         let mut db = Self {
             conn,
             packages: default_packages(),
+            phi_cipher: PhiCipher::from_passphrase(phi_secret),
         };
         db.init_schema()?;
         db.seed_if_empty()?;
@@ -47,6 +50,7 @@ impl PharmacyDb {
         let mut db = Self {
             conn,
             packages: default_packages(),
+            phi_cipher: PhiCipher::from_passphrase("test-phi-secret"),
         };
         db.init_schema()?;
         db.seed_if_empty()?;
@@ -278,7 +282,7 @@ impl PharmacyDb {
         hex::encode(hasher.finalize())
     }
 
-    fn append_audit(
+    pub fn append_audit(
         &self,
         actor: &str,
         co_signer: Option<&str>,
@@ -956,11 +960,11 @@ impl PharmacyDb {
                 p.id.to_string(),
                 p.rx_no,
                 p.patient_hn,
-                p.patient_name,
+                self.phi_cipher.encrypt(&p.patient_name)?,
                 p.visit_type,
                 p.ward_code,
                 p.coverage_scheme,
-                serde_json::to_string(&p.allergies).unwrap_or_else(|_| "[]".into()),
+                self.phi_cipher.encrypt(&serde_json::to_string(&p.allergies).unwrap_or_else(|_| "[]".into()))?,
                 p.prescribed_by,
                 p.status.as_str(),
                 serde_json::to_string(&p.items).unwrap_or_else(|_| "[]".into()),
@@ -976,23 +980,25 @@ impl PharmacyDb {
         Ok(())
     }
 
-    fn map_prescription(r: &rusqlite::Row<'_>) -> rusqlite::Result<Prescription> {
+    fn map_prescription(&self, r: &rusqlite::Row<'_>) -> rusqlite::Result<Prescription> {
         let id_s: String = r.get(0)?;
-        let all_s: String = r.get(7)?;
+        let enc_name: String = r.get(3)?;
+        let enc_all: String = r.get(7)?;
         let st_s: String = r.get(9)?;
         let items_s: String = r.get(10)?;
         let alerts_s: String = r.get(11)?;
         let c_s: String = r.get(16)?;
         let u_s: String = r.get(17)?;
+        let dec_all = self.phi_cipher.decrypt(&enc_all);
         Ok(Prescription {
             id: parse_uuid(&id_s),
             rx_no: r.get(1)?,
             patient_hn: r.get(2)?,
-            patient_name: r.get(3)?,
+            patient_name: self.phi_cipher.decrypt(&enc_name),
             visit_type: r.get(4)?,
             ward_code: r.get(5)?,
             coverage_scheme: r.get(6)?,
-            allergies: serde_json::from_str(&all_s).unwrap_or_default(),
+            allergies: serde_json::from_str(&dec_all).unwrap_or_default(),
             prescribed_by: r.get(8)?,
             status: RxStatus::parse(&st_s),
             items: serde_json::from_str(&items_s).unwrap_or_default(),
@@ -1013,7 +1019,7 @@ impl PharmacyDb {
                     dispensed_by, co_signer, administered_by, created_at, updated_at
              FROM prescriptions ORDER BY created_at DESC",
         )?;
-        let rows = stmt.query_map([], Self::map_prescription)?;
+        let rows = stmt.query_map([], |r| self.map_prescription(r))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1164,7 +1170,7 @@ impl PharmacyDb {
                         dispensed_by, co_signer, administered_by, created_at, updated_at
                  FROM prescriptions WHERE id = ?1",
                 params![rx_id.to_string()],
-                Self::map_prescription,
+                |r| self.map_prescription(r),
             )
             .optional()?
             .ok_or_else(|| AppError::NotFound("prescription not found".into()))?;
@@ -1683,5 +1689,21 @@ mod tests {
         assert!(db
             .advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, None)
             .is_err());
+    }
+
+    #[test]
+    fn patient_phi_is_encrypted_at_rest_in_sqlite() {
+        let db = PharmacyDb::open_in_memory().unwrap();
+        let raw_name: String = db
+            .conn
+            .query_row("SELECT patient_name FROM prescriptions LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(raw_name.starts_with("enc:v1:"));
+        assert!(!raw_name.contains("สมชาย"));
+        assert!(!raw_name.contains("มาลี"));
+
+        // Decrypted via API layer
+        let list = db.list_prescriptions().unwrap();
+        assert!(list.iter().any(|rx| rx.patient_name.contains("สมชาย")));
     }
 }

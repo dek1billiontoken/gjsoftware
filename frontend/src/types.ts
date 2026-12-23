@@ -220,3 +220,19 @@ export interface ComplianceReport {
     updated_at: string;
   }>;
 }
+
+export interface DlpStatusSummary {
+  phi_encryption_at_rest: string;
+  pdpa_role_masking_enabled: boolean;
+  cache_control_no_store: boolean;
+  max_failed_logins: number;
+  max_exports_per_10m: number;
+  active_lockouts: number;
+  blocked_exfiltration_attempts: number;
+}
+
+export interface ExportAuditResponse {
+  allowed: boolean;
+  watermark: string;
+  exported_at: string;
+}

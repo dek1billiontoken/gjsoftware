@@ -7,6 +7,7 @@ import {
   Download,
   FileSpreadsheet,
   LayoutDashboard,
+  Lock,
   LogOut,
   PackageCheck,
   Pill,
@@ -26,6 +27,7 @@ import type {
   ComplianceReport,
   ControlledSchedule,
   DashboardSummary,
+  DlpStatusSummary,
   DrugLot,
   DrugMaster,
   PackageTier,
@@ -64,9 +66,18 @@ const TRF_STEPS: Array<{ key: TransferStatus; label: string; nextAction: string 
   { key: "received", label: "รับแล้ว", nextAction: "" },
 ];
 
-function exportCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+function exportCsv(
+  filename: string,
+  headers: string[],
+  rows: Array<Array<string | number>>,
+  watermark?: string
+) {
   const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-  const lines = [headers.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))];
+  const lines = [
+    ...(watermark ? [watermark] : []),
+    headers.map(esc).join(","),
+    ...rows.map((r) => r.map(esc).join(",")),
+  ];
   const blob = new Blob(["\uFEFF" + lines.join("\n")], {
     type: "text/csv;charset=utf-8;",
   });
@@ -95,6 +106,7 @@ export default function App() {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [compliance, setCompliance] = useState<ComplianceReport | null>(null);
   const [audit, setAudit] = useState<AuditLogResponse | null>(null);
+  const [dlpStatus, setDlpStatus] = useState<DlpStatusSummary | null>(null);
   const [packages, setPackages] = useState<PackageTier[]>([]);
 
   const scanInputRef = useRef<HTMLInputElement | null>(null);
@@ -193,7 +205,7 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [d, dr, l, t, p, rep, a, pk] = await Promise.all([
+      const [d, dr, l, t, p, rep, a, dlp, pk] = await Promise.all([
         api.dashboard(),
         api.drugs(),
         api.lots(),
@@ -201,6 +213,7 @@ export default function App() {
         api.prescriptions(),
         api.complianceReport(),
         api.auditLogs(),
+        api.dlpStatus(),
         api.packages(),
       ]);
       setDashboard(d);
@@ -210,6 +223,7 @@ export default function App() {
       setPrescriptions(p);
       setCompliance(rep);
       setAudit(a);
+      setDlpStatus(dlp);
       setPackages(pk);
       if (dr.length > 0) {
         setGrnForm((prev) => (prev.drug_id ? prev : { ...prev, drug_id: dr[0].id }));
@@ -238,6 +252,63 @@ export default function App() {
   useEffect(() => {
     if (user) void loadAll();
   }, [user, loadAll]);
+
+  const lockSession = useCallback(
+    (reason: string) => {
+      setStoredToken(null);
+      setUser(null);
+      setDrawer(null);
+      setPrintRx(null);
+      setScanResult(null);
+      showToast("ok", reason);
+    },
+    [showToast]
+  );
+
+  // DLP: 15-minute idle auto-lock to prevent unattended workstation data leaks
+  useEffect(() => {
+    if (!user) return;
+    const IDLE_MS = 15 * 60 * 1000;
+    let timer = window.setTimeout(() => {
+      lockSession("ล็อกหน้าจออัตโนมัติเนื่องจากไม่มีการใช้งานเกิน 15 นาที (DLP)");
+    }, IDLE_MS);
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        lockSession("ล็อกหน้าจออัตโนมัติเนื่องจากไม่มีการใช้งานเกิน 15 นาที (DLP)");
+      }, IDLE_MS);
+    };
+    const events: Array<keyof WindowEventMap> = [
+      "mousemove",
+      "keydown",
+      "mousedown",
+      "touchstart",
+    ];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [user, lockSession]);
+
+  const handleExportCsv = async (
+    dataset: string,
+    filename: string,
+    headers: string[],
+    rows: Array<Array<string | number>>
+  ) => {
+    try {
+      const res = await api.dlpExportAudit(dataset, rows.length);
+      exportCsv(filename, headers, rows, res.watermark);
+      showToast("ok", `ส่งออก ${filename} สำเร็จ (ฝังลายน้ำ DLP + บันทึก Audit Log แล้ว)`);
+      void loadAll();
+    } catch (err) {
+      showToast(
+        "err",
+        err instanceof Error ? err.message : "ถูกบล็อกโดยระบบป้องกันข้อมูลรั่วไหล (DLP)"
+      );
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -597,6 +668,13 @@ export default function App() {
           </div>
           <button className="btn btn-outline btn-sm" onClick={() => void loadAll()}>
             <RefreshCw size={14} /> รีเฟรช
+          </button>
+          <button
+            className="btn btn-outline btn-sm"
+            onClick={() => lockSession("ล็อกหน้าจอเรียบร้อยแล้ว")}
+            title="ล็อกหน้าจอทันทีเพื่อป้องกันข้อมูลผู้ป่วยรั่วไหล (DLP)"
+          >
+            <Lock size={14} /> ล็อกหน้าจอ
           </button>
         </header>
 
@@ -1211,7 +1289,8 @@ export default function App() {
                   <button
                     className="btn btn-outline btn-sm"
                     onClick={() =>
-                      exportCsv(
+                      void handleExportCsv(
+                        "FDA Controlled Drugs (YS2/WJ2)",
                         "gjsoftware_fda_controlled_drugs.csv",
                         ["Rx No", "HN", "ผู้ป่วย", "ชื่อยา", "กลุ่ม", "Lot", "จำนวน", "ผู้จ่าย", "Co-signer", "สถานะ"],
                         compliance.controlled_dispense_log.map((r) => [
@@ -1277,7 +1356,8 @@ export default function App() {
                   <button
                     className="btn btn-outline btn-sm"
                     onClick={() =>
-                      exportCsv(
+                      void handleExportCsv(
+                        "PO Reorder Suggestions",
                         "gjsoftware_po_reorder.csv",
                         ["รหัส 24 หลัก", "ชื่อยา", "คงเหลือ", "Min", "Max", "แนะนำสั่งซื้อ", "งบประมาณ (บาท)"],
                         compliance.reorder_suggestions.map((r) => [
@@ -1341,6 +1421,68 @@ export default function App() {
                   {audit.chain_valid ? "Hash Chain ถูกต้องสมบูรณ์" : "พบการแก้ไขข้อมูล"}
                 </span>
               </div>
+
+              {dlpStatus && (
+                <div className="sheet" style={{ marginBottom: 16 }}>
+                  <div className="sheet-head" style={{ marginBottom: 12 }}>
+                    <div>
+                      <h3 style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <Lock size={16} color="var(--brand)" /> ศูนย์ป้องกันข้อมูลรั่วไหล (DLP &amp; PDPA)
+                      </h3>
+                      <p style={{ fontSize: "0.82rem", color: "var(--muted)", marginTop: 2 }}>
+                        เข้ารหัสข้อมูลผู้ป่วยใน SQLite • ปกปิดชื่อ/HN ตามบทบาท • ลายน้ำ CSV + จำกัดโควต้าส่งออก • ล็อกอัตโนมัติเมื่อไม่ได้ใช้งาน 15 นาที
+                      </p>
+                    </div>
+                    <span className="badge b-ok">DLP Active</span>
+                  </div>
+                  <div className="kpi-grid" style={{ marginBottom: 0 }}>
+                    <div className="kpi">
+                      <div className="kpi-label">การเข้ารหัสข้อมูลผู้ป่วย (At-Rest)</div>
+                      <div className="kpi-value" style={{ fontSize: "1.05rem" }}>
+                        {dlpStatus.phi_encryption_at_rest}
+                      </div>
+                      <div className="kpi-sub">96-bit Random Nonce แยกทุกรายการ</div>
+                    </div>
+                    <div className="kpi">
+                      <div className="kpi-label">PDPA Role Masking</div>
+                      <div className="kpi-value" style={{ fontSize: "1.05rem" }}>
+                        {dlpStatus.pdpa_role_masking_enabled ? "เปิดใช้งาน" : "ปิด"}
+                      </div>
+                      <div className="kpi-sub">
+                        {dlpStatus.cache_control_no_store
+                          ? "Cache-Control: no-store + X-Frame-Options: DENY"
+                          : "มาตรฐาน"}
+                      </div>
+                    </div>
+                    <div className="kpi">
+                      <div className="kpi-label">โควต้าส่งออก CSV / Brute-Force</div>
+                      <div className="kpi-value" style={{ fontSize: "1.05rem" }}>
+                        {dlpStatus.max_exports_per_10m} ครั้ง / 10 นาที
+                      </div>
+                      <div className="kpi-sub">
+                        ล็อกบัญชีอัตโนมัติเมื่อผิด {dlpStatus.max_failed_logins} ครั้ง
+                      </div>
+                    </div>
+                    <div className="kpi">
+                      <div className="kpi-label">เหตุการณ์ที่ถูกบล็อก / บัญชีถูกล็อก</div>
+                      <div
+                        className="kpi-value"
+                        style={{
+                          fontSize: "1.05rem",
+                          color:
+                            dlpStatus.blocked_exfiltration_attempts > 0 ||
+                            dlpStatus.active_lockouts > 0
+                              ? "var(--critical)"
+                              : "var(--ink)",
+                        }}
+                      >
+                        {dlpStatus.blocked_exfiltration_attempts} ครั้ง / {dlpStatus.active_lockouts} บัญชี
+                      </div>
+                      <div className="kpi-sub">บันทึกทุกเหตุการณ์ลง SHA-256 Audit Chain</div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="sheet">
                 <div className="table-wrap">
