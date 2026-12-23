@@ -2,6 +2,7 @@
 name = "gjsoftware-backend"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "GJSoftware Hospital Pharmacy & Closed-Loop Drug Tracking API"
 
 [dependencies]
