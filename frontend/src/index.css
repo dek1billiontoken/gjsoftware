@@ -141,10 +141,37 @@ select:focus-visible {
 }
 
 .login-lead {
-  margin: 14px 0 28px;
-  font-size: 0.92rem;
-  line-height: 1.65;
+  margin: 12px 0 20px;
+  font-size: 0.9rem;
+  line-height: 1.62;
   color: #4f636b;
+}
+
+.login-photo-frame {
+  margin: 0 0 22px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #d8e1df;
+  background: #ffffff;
+}
+
+.login-photo-frame img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
+.login-photo-frame figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 0.73rem;
+  color: #5a6b73;
+  border-top: 1px solid #e6ecea;
+  background: #fafcfb;
 }
 
 .login-specs {
