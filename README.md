@@ -1,4 +1,4 @@
-# GJSoftware — Hospital Pharmacy & Closed-Loop Drug Tracking (v0.5)
+# GJSoftware — Hospital Pharmacy & Closed-Loop Drug Tracking (v0.6)
 
 ระบบบริหารคลังยา จ่ายยา และติดตามยาสำหรับโรงพยาบาล (Hospital Edition) ครบทั้ง **Rust Backend (Axum + SQLite WAL)**, **Web Dashboard (React 18 + TS)**, **Mobile App (React + Capacitor Android/iOS + PWA)** และ **ระบบป้องกันข้อมูลรั่วไหล (DLP & PDPA)**
 
@@ -64,6 +64,14 @@ npm run cap:ios       # Build + Sync + เปิดใน Xcode
 
 ```bash
 docker compose up --build
+```
+
+### 5. ทดสอบ E2E ด้วย Playwright
+
+```bash
+cd e2e && npm install
+npx playwright install chromium
+npm test              # รัน Rust Backend + React Frontend + Playwright E2E ครบ 6 เคสอัตโนมัติ
 ```
 
 ## ลิขสิทธิ์
