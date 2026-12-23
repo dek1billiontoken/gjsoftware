@@ -1,0 +1,10 @@
+{
+  "name": "GJSoftware Mobile — Hospital Pharmacy",
+  "short_name": "GJSoftware",
+  "description": "Mobile BCMA, Barcode Scanner & Ward Drug Tracking for Hospitals",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0d9488",
+  "orientation": "portrait"
+}
