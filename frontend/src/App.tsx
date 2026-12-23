@@ -808,101 +808,195 @@ export default function App() {
 
   if (!user) {
     const presets = [
-      { label: "เภสัชกร", u: "pharm1", p: "pharm123" },
-      { label: "แพทย์", u: "doctor1", p: "doc123" },
-      { label: "พยาบาล Ward", u: "nurse1", p: "nurse123" },
-      { label: "คลังยา", u: "store1", p: "store123" },
-      { label: "Admin", u: "admin", p: "admin123" },
+      { label: "เภสัชกร", role: "Pharmacist", u: "pharm1", p: "pharm123" },
+      { label: "แพทย์", role: "Doctor", u: "doctor1", p: "doc123" },
+      { label: "พยาบาล", role: "Nurse", u: "nurse1", p: "nurse123" },
+      { label: "คลังยา", role: "Store", u: "store1", p: "store123" },
+      { label: "แอดมิน", role: "Admin", u: "admin", p: "admin123" },
     ];
     return (
-      <div className="login-shell">
-        <div
-          className="login-card"
-          style={
-            loginMode === "patient" && patientRegWide
-              ? { maxWidth: 640 }
-              : undefined
-          }
-        >
-          <h1 className="login-title">
-            <Activity size={24} color="#0c7c72" /> GJSoftware
-          </h1>
-          <p className="login-sub">ระบบบริหารคลังยา จ่ายยา และติดตามยาสำหรับโรงพยาบาล</p>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 16 }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${loginMode === "staff" ? "btn-primary" : "btn-outline"}`}
-              onClick={() => setLoginMode("staff")}
-            >
-              <Stethoscope size={14} /> แพทย์ / เภสัชกร
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${loginMode === "patient" ? "btn-primary" : "btn-outline"}`}
-              onClick={() => setLoginMode("patient")}
-            >
-              <HeartPulse size={14} /> หน้าต่างสำหรับผู้ป่วย
-            </button>
-          </div>
-
-          {loginMode === "patient" ? (
-            <PatientAppAuth
-              onModeChange={setPatientRegWide}
-              onSuccess={(view, msg) => {
-                setPatientPortal(view);
-                showToast("ok", msg);
-              }}
-              onError={(msg) => showToast("err", msg)}
-            />
-          ) : (
-            <form onSubmit={(e) => void handleLogin(e)}>
-          <div className="field">
-            <label>ชื่อผู้ใช้งาน</label>
-            <input
-              className="input"
-              value={loginUser}
-              onChange={(e) => setLoginUser(e.target.value)}
-              required
-            />
-          </div>
-          <div className="field">
-            <label>รหัสผ่าน</label>
-            <input
-              className="input"
-              type="password"
-              value={loginPass}
-              onChange={(e) => setLoginPass(e.target.value)}
-              required
-            />
-          </div>
-          <button className="btn btn-primary" style={{ width: "100%", marginTop: 4 }}>
-            เข้าสู่ระบบ
-          </button>
-          <div style={{ marginTop: 18 }}>
-            <div style={{ fontSize: "0.78rem", color: "var(--muted)" }}>
-              เลือกบทบาทเพื่อทดลองใช้งาน (RBAC)
+      <div className="login-split">
+        <aside className="login-aside">
+          <div className="login-aside-top">
+            <div className="login-brand">
+              <span className="login-brand-mark">
+                <Activity size={17} strokeWidth={2.3} />
+              </span>
+              <div>
+                <div className="login-brand-name">GJSoftware</div>
+                <div className="login-brand-tag">Hospital Pharmacy System</div>
+              </div>
             </div>
-            <div className="role-chips">
-              {presets.map((pr) => (
-                <button
-                  key={pr.u}
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => {
-                    setLoginUser(pr.u);
-                    setLoginPass(pr.p);
-                  }}
-                >
-                  {pr.label}
+            <div className="login-status-pill">
+              <span className="login-status-dot" />
+              ระบบพร้อมใช้งาน
+            </div>
+          </div>
+
+          <div className="login-aside-body">
+            <div className="login-eyebrow">CLOSED-LOOP PHARMACY &amp; DRUG TRACKING</div>
+            <h1 className="login-headline">
+              บริหารคลังยา จ่ายยา
+              <br />
+              และติดตามผู้ป่วยครบวงจร
+            </h1>
+            <p className="login-lead">
+              ออกแบบมาเพื่อห้องยา คลังยา และหอผู้ป่วยในโรงพยาบาล ลดความคลาดเคลื่อนทางยา
+              ตรวจสอบย้อนกลับได้ทุก Lot และคุ้มครองข้อมูลผู้ป่วยตามกฎหมาย PDPA
+            </p>
+
+            <div className="login-specs">
+              <div className="login-spec-row">
+                <span className="login-spec-num">01</span>
+                <div>
+                  <strong>FEFO &amp; Clinical Safety</strong>
+                  <span>ตัดสต็อกตามวันหมดอายุอัตโนมัติ แจ้งเตือนแพ้ยา DDI และยาควบคุม ย.ส.2</span>
+                </div>
+              </div>
+              <div className="login-spec-row">
+                <span className="login-spec-num">02</span>
+                <div>
+                  <strong>PDPA &amp; AES-256-GCM</strong>
+                  <span>เข้ารหัสข้อมูลสุขภาพและที่อยู่ผู้ป่วยระดับฟิลด์ พร้อมบันทึกความยินยอมตามกฎหมาย</span>
+                </div>
+              </div>
+              <div className="login-spec-row">
+                <span className="login-spec-num">03</span>
+                <div>
+                  <strong>Real-Time Map &amp; Recall Trace</strong>
+                  <span>ติดตามคลังยา การเบิก-โอนหอผู้ป่วย และพิกัดจัดส่งยาถึงบ้านแบบเรียลไทม์</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="login-aside-foot">
+            <span>GJSoftware v0.8 • Hospital Edition</span>
+            <span>พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล พ.ศ. 2562</span>
+          </div>
+        </aside>
+
+        <main className="login-main">
+          <div
+            className="login-form-wrap"
+            style={
+              loginMode === "patient" && patientRegWide
+                ? { maxWidth: 580 }
+                : undefined
+            }
+          >
+            <div className="login-mobile-brand">
+              <span className="login-brand-mark">
+                <Activity size={16} strokeWidth={2.3} />
+              </span>
+              <strong>GJSoftware</strong>
+            </div>
+
+            <div className="login-form-head">
+              <h2>
+                {loginMode === "staff"
+                  ? "เข้าสู่ระบบบุคลากร"
+                  : "พอร์ทัลผู้ป่วยและการติดตามยา"}
+              </h2>
+              <p>
+                {loginMode === "staff"
+                  ? "ลงชื่อเข้าใช้ด้วยบัญชีโรงพยาบาลตามสิทธิ์การเข้าถึง (RBAC)"
+                  : "ตรวจสอบรายการยา สมัครใช้งานแอปผู้ป่วย และจัดการความยินยอมพิกัด PDPA"}
+              </p>
+            </div>
+
+            <div className="login-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginMode === "staff"}
+                className={`login-tab ${loginMode === "staff" ? "active" : ""}`}
+                onClick={() => setLoginMode("staff")}
+              >
+                <Stethoscope size={15} /> บุคลากรโรงพยาบาล
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginMode === "patient"}
+                className={`login-tab ${loginMode === "patient" ? "active" : ""}`}
+                onClick={() => setLoginMode("patient")}
+              >
+                <HeartPulse size={15} /> สำหรับผู้ป่วย
+              </button>
+            </div>
+
+            {loginMode === "patient" ? (
+              <PatientAppAuth
+                onModeChange={setPatientRegWide}
+                onSuccess={(view, msg) => {
+                  setPatientPortal(view);
+                  showToast("ok", msg);
+                }}
+                onError={(msg) => showToast("err", msg)}
+              />
+            ) : (
+              <form onSubmit={(e) => void handleLogin(e)} className="login-form">
+                <div className="field">
+                  <label htmlFor="gj-login-user">ชื่อผู้ใช้งาน</label>
+                  <input
+                    id="gj-login-user"
+                    className="input login-input"
+                    value={loginUser}
+                    onChange={(e) => setLoginUser(e.target.value)}
+                    placeholder="เช่น pharm1 หรือ admin"
+                    autoComplete="username"
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="gj-login-pass">รหัสผ่าน</label>
+                  <input
+                    id="gj-login-pass"
+                    className="input login-input"
+                    type="password"
+                    value={loginPass}
+                    onChange={(e) => setLoginPass(e.target.value)}
+                    placeholder="กรอกรหัสผ่าน"
+                    autoComplete="current-password"
+                    required
+                  />
+                </div>
+                <button className="btn btn-primary login-submit">
+                  เข้าสู่ระบบ
                 </button>
-              ))}
-            </div>
+
+                <div className="login-demo-block">
+                  <div className="login-demo-label">
+                    เลือกบัญชีทดสอบตามบทบาท (RBAC)
+                  </div>
+                  <div className="login-preset-grid">
+                    {presets.map((pr) => (
+                      <button
+                        key={pr.u}
+                        type="button"
+                        className={`login-preset-btn ${loginUser === pr.u ? "active" : ""}`}
+                        onClick={() => {
+                          setLoginUser(pr.u);
+                          setLoginPass(pr.p);
+                        }}
+                      >
+                        <strong>{pr.label}</strong>
+                        <span className="mono">{pr.u}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </form>
+            )}
           </div>
-        </form>
-          )}
-        </div>
-        {toast && <div className={`toast ${toast.kind === "ok" ? "toast-ok" : "toast-err"}`}>{toast.text}</div>}
+        </main>
+
+        {toast && (
+          <div className={`toast ${toast.kind === "ok" ? "toast-ok" : "toast-err"}`}>
+            {toast.text}
+          </div>
+        )}
       </div>
     );
   }
