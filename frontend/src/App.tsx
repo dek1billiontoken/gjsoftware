@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
 import { DrugMapView } from "./components/DrugMapView";
+import { LocationPickerMap } from "./components/LocationPickerMap";
 import { PatientAppAuth } from "./components/PatientAppAuth";
 import { PatientLocationCard } from "./components/PatientLocationCard";
 import type {
@@ -1982,83 +1983,37 @@ export default function App() {
                       </div>
 
                       <div className="gps-capture-box">
-                        <div className="field-row" style={{ marginBottom: 8 }}>
-                          <div className="field" style={{ marginBottom: 0 }}>
-                            <label>พิกัดละติจูด (Latitude)</label>
-                            <input
-                              className="input"
-                              value={patientForm.latitude}
-                              onChange={(e) =>
-                                setPatientForm({ ...patientForm, latitude: e.target.value })
-                              }
-                              placeholder="เช่น 13.765200"
-                            />
-                          </div>
-                          <div className="field" style={{ marginBottom: 0 }}>
-                            <label>พิกัดลองจิจูด (Longitude)</label>
-                            <input
-                              className="input"
-                              value={patientForm.longitude}
-                              onChange={(e) =>
-                                setPatientForm({ ...patientForm, longitude: e.target.value })
-                              }
-                              placeholder="เช่น 100.538200"
-                            />
-                          </div>
-                        </div>
+                        <LocationPickerMap
+                          address={patientForm.address}
+                          latitude={
+                            patientForm.latitude.trim() && !Number.isNaN(Number(patientForm.latitude))
+                              ? Number(patientForm.latitude)
+                              : null
+                          }
+                          longitude={
+                            patientForm.longitude.trim() && !Number.isNaN(Number(patientForm.longitude))
+                              ? Number(patientForm.longitude)
+                              : null
+                          }
+                          onChange={({ latitude, longitude, resolvedAddress }) =>
+                            setPatientForm((prev) => ({
+                              ...prev,
+                              latitude: latitude !== null ? String(latitude) : "",
+                              longitude: longitude !== null ? String(longitude) : "",
+                              address:
+                                !prev.address.trim() && resolvedAddress
+                                  ? resolvedAddress
+                                  : prev.address,
+                              location_consent:
+                                latitude !== null ? true : prev.location_consent,
+                              pdpa_consent:
+                                latitude !== null ? true : prev.pdpa_consent,
+                            }))
+                          }
+                          height={250}
+                        />
 
-                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => void handleGeocodePatientAddress()}
-                          >
-                            <Search size={14} /> ค้นหาพิกัดจากที่อยู่
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => {
-                              if (!navigator.geolocation) {
-                                showToast("err", "เบราว์เซอร์ไม่รองรับ GPS");
-                                return;
-                              }
-                              navigator.geolocation.getCurrentPosition(
-                                (pos) => {
-                                  setPatientForm((prev) => ({
-                                    ...prev,
-                                    latitude: pos.coords.latitude.toFixed(6),
-                                    longitude: pos.coords.longitude.toFixed(6),
-                                    location_consent: true,
-                                    pdpa_consent: true,
-                                  }));
-                                  showToast("ok", "ดึงพิกัด GPS ปัจจุบันสำเร็จ");
-                                },
-                                (err) => showToast("err", `ดึงพิกัดไม่สำเร็จ (${err.message})`)
-                              );
-                            }}
-                          >
-                            <LocateFixed size={14} /> ดึงพิกัด GPS ปัจจุบัน
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-sm"
-                            onClick={() => {
-                              setPatientForm((prev) => ({
-                                ...prev,
-                                latitude: (13.7652 + (Math.random() - 0.5) * 0.018).toFixed(6),
-                                longitude: (100.5382 + (Math.random() - 0.5) * 0.018).toFixed(6),
-                                location_consent: true,
-                                pdpa_consent: true,
-                              }));
-                              showToast("ok", "ปักหมุดพิกัดตัวอย่างเรียบร้อย");
-                            }}
-                          >
-                            <MapPin size={14} /> ปักหมุดพิกัดตัวอย่าง
-                          </button>
-                        </div>
-
-                        <label className="pdpa-check-item">
+                        <label className="pdpa-check-item" style={{ marginTop: 10 }}>
                           <input
                             type="checkbox"
                             checked={patientForm.location_consent}

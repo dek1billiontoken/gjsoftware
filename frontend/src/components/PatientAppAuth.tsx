@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { LocateFixed, LogIn, MapPin, UserPlus } from "lucide-react";
+import { LogIn, UserPlus } from "lucide-react";
 import { api } from "../api";
 import type { PatientPortalView } from "../types";
+import { LocationPickerMap } from "./LocationPickerMap";
 import { PDPA_CONSENT_VERSION, PdpaConsentDoc } from "./PdpaConsentDoc";
 
 interface PatientAppAuthProps {
@@ -31,7 +32,6 @@ export function PatientAppAuth({
   const [regAddress, setRegAddress] = useState("");
   const [regLat, setRegLat] = useState<number | null>(null);
   const [regLng, setRegLng] = useState<number | null>(null);
-  const [gpsStatus, setGpsStatus] = useState<string>("");
   const [pdpaAccepted, setPdpaAccepted] = useState(false);
   const [locationAccepted, setLocationAccepted] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -39,27 +39,6 @@ export function PatientAppAuth({
   const switchMode = (next: "login" | "register") => {
     setSubMode(next);
     onModeChange?.(next === "register");
-  };
-
-  const captureGps = () => {
-    if (!navigator.geolocation) {
-      onError("เบราว์เซอร์นี้ไม่รองรับ GPS กรุณากรอกที่อยู่ด้วยตนเอง");
-      return;
-    }
-    setGpsStatus("กำลังดึงพิกัด GPS...");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setRegLat(Number(pos.coords.latitude.toFixed(6)));
-        setRegLng(Number(pos.coords.longitude.toFixed(6)));
-        setLocationAccepted(true);
-        setGpsStatus("ดึงพิกัด GPS สำเร็จแล้ว");
-      },
-      (err) => {
-        setGpsStatus("");
-        onError(`ไม่สามารถดึงพิกัด GPS ได้ (${err.message}) — สามารถใช้ปุ่มปักหมุดตัวอย่างหรือกรอกที่อยู่ได้`);
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -250,38 +229,20 @@ export function PatientAppAuth({
           </div>
 
           <div className="gps-capture-box">
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={captureGps}
-              >
-                <LocateFixed size={14} /> ดึงพิกัด GPS ปัจจุบันของฉัน
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={() => {
-                  const lat = Number((13.7652 + (Math.random() - 0.5) * 0.018).toFixed(6));
-                  const lng = Number((100.5382 + (Math.random() - 0.5) * 0.018).toFixed(6));
-                  setRegLat(lat);
-                  setRegLng(lng);
-                  setLocationAccepted(true);
-                  setGpsStatus("ปักหมุดพิกัดพื้นที่กรุงเทพฯ เรียบร้อย");
-                }}
-              >
-                <MapPin size={14} /> ปักหมุดพิกัดตัวอย่าง
-              </button>
-            </div>
-            {regLat !== null && regLng !== null ? (
-              <div className="mono" style={{ marginTop: 6, color: "var(--brand)" }}>
-                พิกัดที่บันทึก: {regLat}, {regLng} {gpsStatus ? `• ${gpsStatus}` : ""}
-              </div>
-            ) : (
-              <div style={{ marginTop: 6, fontSize: "0.78rem", color: "var(--muted)" }}>
-                {gpsStatus || "ยังไม่ได้ระบุพิกัด GPS (สามารถกดดึงพิกัดตอนนี้ หรือเช็กอินภายหลังได้)"}
-              </div>
-            )}
+            <LocationPickerMap
+              address={regAddress}
+              latitude={regLat}
+              longitude={regLng}
+              onChange={({ latitude, longitude, resolvedAddress }) => {
+                setRegLat(latitude);
+                setRegLng(longitude);
+                if (latitude !== null) setLocationAccepted(true);
+                if (!regAddress.trim() && resolvedAddress) {
+                  setRegAddress(resolvedAddress);
+                }
+              }}
+              height={210}
+            />
           </div>
 
           <PdpaConsentDoc

@@ -804,11 +804,77 @@ tbody tr:hover {
 }
 
 .gps-capture-box {
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px dashed #b7c6c2;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
   background: #fafcfb;
   margin-bottom: 12px;
+}
+
+/* Interactive Location Pin Picker */
+.picker-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.picker-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.picker-controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.picker-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.picker-result-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 0.8rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.picker-result-item:hover {
+  background: var(--brand-soft);
+}
+
+.picker-map {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  z-index: 1;
+}
+
+.picker-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .pdpa-box {
