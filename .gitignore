@@ -1,6 +1,10 @@
 target/
 frontend/node_modules/
 frontend/dist/
+mobile/node_modules/
+mobile/dist/
+mobile/android/
+mobile/ios/
 data/
 .env
 *.log
