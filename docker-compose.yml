@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: gjsoftware
+      POSTGRES_USER: gjuser
+      POSTGRES_PASSWORD: gjpass
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
+
+  backend:
+    build: ./backend
+    environment:
+      GJ_BIND_ADDR: 0.0.0.0:8080
+      GJ_DATA_PATH: /app/data/gjsoftware_store.json
+      GJ_PACKAGE_TIER: enterprise
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+
+volumes:
+  pgdata:
