@@ -18,7 +18,7 @@ use crate::{
     models::{
         AdvanceActionRequest, BarcodeLookupResult, ComplianceReport, CreateDrugRequest,
         CreatePrescriptionRequest, CreateTransferRequest, DashboardSummary, DrugLot, DrugMaster,
-        LoginRequest, LoginResponse, PackageTier, Prescription, QuarantineRequest, RecallReport,
+        LoginRequest, LoginResponse, PackageTier, PatientRegistryEntry, Prescription, QuarantineRequest, RecallReport,
         ReceiveLotRequest, WardTransfer,
     },
 };
@@ -391,6 +391,25 @@ pub async fn advance_prescription(
         &user.role,
         req.co_signer.as_deref(),
     )?))
+}
+
+pub async fn list_patients(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<PatientRegistryEntry>>> {
+    let user = extract_user(&headers, &state)?;
+    let db = lock_db(&state)?;
+    let mut registry = db.list_patient_registry()?;
+    if should_mask_phi(&user.role) {
+        for pt in &mut registry {
+            pt.patient_name = mask_patient_name(&pt.patient_name);
+            pt.patient_hn = mask_hn(&pt.patient_hn);
+            if !pt.allergies.is_empty() {
+                pt.allergies = vec!["[MASKED BY PDPA]".into()];
+            }
+        }
+    }
+    Ok(Json(registry))
 }
 
 pub async fn compliance_report(

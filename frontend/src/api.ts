@@ -11,6 +11,7 @@ import type {
   ExportAuditResponse,
   LoginResponse,
   PackageTier,
+  PatientRegistryEntry,
   Prescription,
   RecallReport,
   WardTransfer,
@@ -127,6 +128,7 @@ export const api = {
       body: JSON.stringify({ co_signer: null }),
     }),
   prescriptions: () => request<Prescription[]>("/prescriptions"),
+  patients: () => request<PatientRegistryEntry[]>("/patients"),
   createPrescription: (payload: {
     patient_hn: string;
     patient_name: string;

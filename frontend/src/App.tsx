@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Users,
   X,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
@@ -31,6 +32,7 @@ import type {
   DrugLot,
   DrugMaster,
   PackageTier,
+  PatientRegistryEntry,
   Prescription,
   RecallReport,
   RxStatus,
@@ -41,6 +43,7 @@ import type {
 type Tab =
   | "dashboard"
   | "dispensing"
+  | "patients"
   | "transfers"
   | "drugs"
   | "lots"
@@ -104,6 +107,10 @@ export default function App() {
   const [lots, setLots] = useState<DrugLot[]>([]);
   const [transfers, setTransfers] = useState<WardTransfer[]>([]);
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
+  const [patients, setPatients] = useState<PatientRegistryEntry[]>([]);
+  const [patientFilter, setPatientFilter] = useState("");
+  const [patientTag, setPatientTag] = useState<"all" | "allergy" | "ctrl" | "UC" | "SSS" | "OFC">("all");
+  const [selectedPatient, setSelectedPatient] = useState<PatientRegistryEntry | null>(null);
   const [compliance, setCompliance] = useState<ComplianceReport | null>(null);
   const [audit, setAudit] = useState<AuditLogResponse | null>(null);
   const [dlpStatus, setDlpStatus] = useState<DlpStatusSummary | null>(null);
@@ -197,6 +204,7 @@ export default function App() {
       if (e.key === "Escape") {
         setDrawer(null);
         setPrintRx(null);
+        setSelectedPatient(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -205,12 +213,13 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [d, dr, l, t, p, rep, a, dlp, pk] = await Promise.all([
+      const [d, dr, l, t, p, pts, rep, a, dlp, pk] = await Promise.all([
         api.dashboard(),
         api.drugs(),
         api.lots(),
         api.transfers(),
         api.prescriptions(),
+        api.patients(),
         api.complianceReport(),
         api.auditLogs(),
         api.dlpStatus(),
@@ -221,6 +230,7 @@ export default function App() {
       setLots(l);
       setTransfers(t);
       setPrescriptions(p);
+      setPatients(pts);
       setCompliance(rep);
       setAudit(a);
       setDlpStatus(dlp);
@@ -260,6 +270,7 @@ export default function App() {
       setDrawer(null);
       setPrintRx(null);
       setScanResult(null);
+      setSelectedPatient(null);
       showToast("ok", reason);
     },
     [showToast]
@@ -554,6 +565,28 @@ export default function App() {
     return true;
   });
 
+  const filteredPatients = patients.filter((pt) => {
+    const q = patientFilter.trim().toLowerCase();
+    const matchesText =
+      !q ||
+      pt.patient_hn.toLowerCase().includes(q) ||
+      pt.patient_name.toLowerCase().includes(q) ||
+      pt.allergies.some((a) => a.toLowerCase().includes(q)) ||
+      pt.dispense_history.some(
+        (h) =>
+          h.drug_name.toLowerCase().includes(q) ||
+          h.generic_name.toLowerCase().includes(q) ||
+          (h.lot_number ?? "").toLowerCase().includes(q)
+      );
+    if (!matchesText) return false;
+    if (patientTag === "allergy") return pt.allergies.length > 0;
+    if (patientTag === "ctrl") return pt.has_controlled_or_had;
+    if (patientTag === "UC" || patientTag === "SSS" || patientTag === "OFC") {
+      return pt.coverage_scheme === patientTag;
+    }
+    return true;
+  });
+
   const navGroups: Array<{
     title: string;
     items: Array<{ id: Tab; label: string; icon: JSX.Element; count?: number; danger?: boolean }>;
@@ -567,6 +600,12 @@ export default function App() {
           label: "จ่ายยา & พิมพ์ฉลาก",
           icon: <ClipboardCheck size={17} />,
           count: dashboard?.pending_prescriptions || undefined,
+        },
+        {
+          id: "patients",
+          label: "ทะเบียนผู้ป่วยรับยา",
+          icon: <Users size={17} />,
+          count: patients.length || undefined,
         },
         {
           id: "transfers",
@@ -965,6 +1004,193 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
+              </div>
+            </>
+          )}
+
+          {tab === "patients" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>ทะเบียนผู้ป่วยและประวัติการรับยา</h2>
+                  <p>
+                    รวบรวมรายชื่อผู้ป่วยที่มารับยา แยกตาม HN พร้อมประวัติแพ้ยาและรายการยาย้อนหลัง (เข้ารหัส AES-256-GCM และรองรับ PDPA)
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    className="btn btn-outline"
+                    onClick={() =>
+                      void handleExportCsv(
+                        "Patient Medication Registry",
+                        "gjsoftware_patient_registry.csv",
+                        [
+                          "HN",
+                          "ชื่อผู้ป่วย",
+                          "สิทธิ์การรักษา",
+                          "แผนก/Ward ล่าสุด",
+                          "ประวัติแพ้ยา",
+                          "จำนวนครั้งที่รับยา",
+                          "จำนวนหน่วยยารวม",
+                          "รับยาล่าสุด",
+                        ],
+                        filteredPatients.map((pt) => [
+                          pt.patient_hn,
+                          pt.patient_name,
+                          pt.coverage_scheme,
+                          pt.last_ward_code
+                            ? `${pt.last_visit_type} (${pt.last_ward_code})`
+                            : pt.last_visit_type,
+                          pt.allergies.length > 0 ? pt.allergies.join("; ") : "ไม่มี",
+                          pt.total_prescriptions,
+                          pt.total_units_dispensed,
+                          new Date(pt.last_visit_at).toLocaleString("th-TH"),
+                        ])
+                      )
+                    }
+                  >
+                    <Download size={15} /> ส่งออก CSV ผู้ป่วย
+                  </button>
+                  {canPrescribe && (
+                    <button className="btn btn-primary" onClick={() => setDrawer("new-rx")}>
+                      <Plus size={16} /> สั่งจ่ายยาใหม่
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="kpi-grid">
+                <div className="kpi">
+                  <div className="kpi-label">ผู้ป่วยที่รับยาทั้งหมด</div>
+                  <div className="kpi-value">{patients.length}</div>
+                  <div className="kpi-sub">รายชื่อผู้ป่วยแยกตาม HN</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">ผู้ป่วยที่มีประวัติแพ้ยา</div>
+                  <div className="kpi-value" style={{ color: "var(--critical)" }}>
+                    {patients.filter((p) => p.allergies.length > 0).length}
+                  </div>
+                  <div className="kpi-sub">ระบบแจ้งเตือนแพ้ยาอัตโนมัติ</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">ผู้ป่วยที่ได้รับยา HAD / ควบคุม</div>
+                  <div className="kpi-value">
+                    {patients.filter((p) => p.has_controlled_or_had).length}
+                  </div>
+                  <div className="kpi-sub">ต้องมี Dual Sign-off ทุกครั้ง</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">รายการจ่ายยาสะสม</div>
+                  <div className="kpi-value">
+                    {patients.reduce((acc, p) => acc + p.dispense_history.length, 0)}
+                  </div>
+                  <div className="kpi-sub">ตรวจสอบย้อนหลังได้ถึงเลข Lot</div>
+                </div>
+              </div>
+
+              <div className="sheet">
+                <div className="filter-row" style={{ marginBottom: 14 }}>
+                  <div className="chip-row">
+                    {[
+                      { id: "all", label: "ทั้งหมด" },
+                      { id: "allergy", label: "มีประวัติแพ้ยา" },
+                      { id: "ctrl", label: "รับยา HAD / ควบคุม" },
+                      { id: "UC", label: "บัตรทอง (UC)" },
+                      { id: "SSS", label: "ประกันสังคม (SSS)" },
+                      { id: "OFC", label: "ข้าราชการ (OFC)" },
+                    ].map((c) => (
+                      <button
+                        key={c.id}
+                        className={`chip ${patientTag === c.id ? "active" : ""}`}
+                        onClick={() =>
+                          setPatientTag(
+                            c.id as "all" | "allergy" | "ctrl" | "UC" | "SSS" | "OFC"
+                          )
+                        }
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    className="input"
+                    style={{ maxWidth: 300 }}
+                    value={patientFilter}
+                    onChange={(e) => setPatientFilter(e.target.value)}
+                    placeholder="ค้นหา HN, ชื่อผู้ป่วย, ประวัติแพ้ยา หรือชื่อยา"
+                  />
+                </div>
+
+                {filteredPatients.length === 0 ? (
+                  <div className="empty-state">ไม่พบรายชื่อผู้ป่วยที่ตรงกับเงื่อนไข</div>
+                ) : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>HN / ชื่อผู้ป่วย</th>
+                          <th>สิทธิ์ / แผนกล่าสุด</th>
+                          <th>ประวัติแพ้ยา</th>
+                          <th>จำนวนครั้ง / หน่วยยา</th>
+                          <th>รับยาล่าสุด</th>
+                          <th>ประวัติรับยา</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredPatients.map((pt) => (
+                          <tr key={pt.patient_hn}>
+                            <td>
+                              <strong>{pt.patient_name}</strong>
+                              <div className="mono" style={{ color: "var(--muted)", fontSize: "0.82rem" }}>
+                                {pt.patient_hn}
+                              </div>
+                            </td>
+                            <td>
+                              <span className="badge b-neutral">{pt.coverage_scheme}</span>{" "}
+                              <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>
+                                {pt.last_visit_type}
+                                {pt.last_ward_code ? ` (${pt.last_ward_code})` : ""}
+                              </span>
+                            </td>
+                            <td>
+                              {pt.allergies.length === 0 ? (
+                                <span style={{ color: "var(--muted)", fontSize: "0.84rem" }}>
+                                  ไม่มีประวัติแพ้ยา
+                                </span>
+                              ) : (
+                                pt.allergies.map((a) => (
+                                  <span key={a} className="badge b-danger" style={{ marginRight: 4 }}>
+                                    {a}
+                                  </span>
+                                ))
+                              )}
+                            </td>
+                            <td>
+                              <strong>{pt.total_prescriptions}</strong> ครั้ง •{" "}
+                              <strong>{pt.total_units_dispensed}</strong> หน่วย
+                              {pt.has_controlled_or_had && (
+                                <span className="badge b-warn" style={{ marginLeft: 6 }}>
+                                  HAD/ควบคุม
+                                </span>
+                              )}
+                            </td>
+                            <td className="mono" style={{ fontSize: "0.82rem" }}>
+                              {new Date(pt.last_visit_at).toLocaleString("th-TH")}
+                            </td>
+                            <td>
+                              <button
+                                className="btn btn-outline btn-sm"
+                                onClick={() => setSelectedPatient(pt)}
+                              >
+                                ดูประวัติรับยา ({pt.dispense_history.length})
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -1551,6 +1777,103 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Slide-over drawer for Patient Medication History */}
+      {selectedPatient && (
+        <div className="drawer-backdrop no-print" onClick={() => setSelectedPatient(null)}>
+          <div className="drawer" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <div>
+                <h3>{selectedPatient.patient_name}</h3>
+                <div className="mono" style={{ fontSize: "0.84rem", color: "var(--muted)" }}>
+                  {selectedPatient.patient_hn} • สิทธิ์ {selectedPatient.coverage_scheme} •{" "}
+                  {selectedPatient.last_visit_type}
+                  {selectedPatient.last_ward_code ? ` (${selectedPatient.last_ward_code})` : ""}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setSelectedPatient(null)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: "0.82rem", color: "var(--muted)", marginBottom: 4 }}>
+                ประวัติแพ้ยา (Allergy Profile)
+              </div>
+              {selectedPatient.allergies.length === 0 ? (
+                <span className="badge b-ok">ไม่พบประวัติแพ้ยา</span>
+              ) : (
+                selectedPatient.allergies.map((a) => (
+                  <span key={a} className="badge b-danger" style={{ marginRight: 6 }}>
+                    แพ้ยา: {a}
+                  </span>
+                ))
+              )}
+            </div>
+
+            {canPrescribe && !selectedPatient.patient_hn.includes("***") && (
+              <button
+                className="btn btn-primary"
+                style={{ width: "100%", marginBottom: 16 }}
+                onClick={() => {
+                  setRxForm((prev) => ({
+                    ...prev,
+                    patient_hn: selectedPatient.patient_hn,
+                    patient_name: selectedPatient.patient_name,
+                    coverage_scheme: selectedPatient.coverage_scheme,
+                    visit_type: selectedPatient.last_visit_type,
+                    ward_code: selectedPatient.last_ward_code ?? "",
+                    allergies: selectedPatient.allergies.join(", "),
+                  }));
+                  setSelectedPatient(null);
+                  setDrawer("new-rx");
+                }}
+              >
+                <Plus size={15} /> สั่งจ่ายยาใหม่ให้ผู้ป่วยรายนี้
+              </button>
+            )}
+
+            <h4 style={{ marginBottom: 10 }}>
+              ประวัติการรับยาย้อนหลัง ({selectedPatient.dispense_history.length} รายการ)
+            </h4>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {selectedPatient.dispense_history.map((h, idx) => (
+                <div
+                  key={`${h.rx_id}-${idx}`}
+                  style={{
+                    border: "1px solid var(--border)",
+                    borderRadius: 10,
+                    padding: "10px 12px",
+                    background: "var(--surface-alt)",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <strong>{h.drug_name}</strong>
+                    <span className="badge b-ok">{h.status}</span>
+                  </div>
+                  <div className="mono" style={{ fontSize: "0.8rem", color: "var(--muted)", marginTop: 2 }}>
+                    {h.rx_no} • {new Date(h.created_at).toLocaleString("th-TH")} • Lot:{" "}
+                    {h.lot_number ?? "รอจัดสรร FEFO"}
+                  </div>
+                  <div style={{ fontSize: "0.86rem", marginTop: 6 }}>
+                    จำนวน <strong>{h.quantity}</strong> หน่วย • วิธีใช้: {h.dosage_instruction}
+                  </div>
+                  {(h.dispensed_by || h.co_signer) && (
+                    <div style={{ fontSize: "0.8rem", color: "var(--muted)", marginTop: 4 }}>
+                      ผู้จ่าย: {h.dispensed_by ?? "-"}
+                      {h.co_signer ? ` • ผู้ร่วมลงนาม: ${h.co_signer}` : ""}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Slide-over drawers for clean, focused data entry */}
       {drawer && (

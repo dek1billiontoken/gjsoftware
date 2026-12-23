@@ -57,6 +57,27 @@ test.describe("GJSoftware Hospital Pharmacy E2E", () => {
     await expect(rxRow.getByRole("button", { name: /จัดยาเสร็จสิ้น/ })).toBeVisible();
   });
 
+  test("patient registry shows medication history drawer and pre-fills repeat prescription", async ({ page }) => {
+    await loginAs(page, "pharm1", "pharm123");
+
+    await page.getByRole("button", { name: /ทะเบียนผู้ป่วยรับยา/ }).click();
+    await expect(page.getByText("ทะเบียนผู้ป่วยและประวัติการรับยา")).toBeVisible();
+
+    const patientRow = page.locator("tbody tr", { hasText: "HN6901042" });
+    await expect(patientRow).toBeVisible();
+    await patientRow.getByRole("button", { name: /ดูประวัติรับยา/ }).click();
+
+    const drawer = page.locator(".drawer");
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText("ประวัติการรับยาย้อนหลัง");
+    await expect(drawer).toContainText("HN6901042");
+
+    // 1-click repeat prescription pre-fills HN
+    await drawer.getByRole("button", { name: /สั่งจ่ายยาใหม่ให้ผู้ป่วยรายนี้/ }).click();
+    await expect(page.locator(".drawer h3")).toContainText("สั่งจ่ายยาใหม่");
+    await expect(page.locator('.drawer input[class="input"]').nth(0)).toHaveValue("HN6901042");
+  });
+
   test("drug recall trace locates affected lots and dispensed patients", async ({ page }) => {
     await loginAs(page, "pharm1", "pharm123");
 
