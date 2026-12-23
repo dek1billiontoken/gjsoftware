@@ -198,7 +198,7 @@ pub async fn advance_transfer(
         ],
     )?;
     let mut db = lock_db(&state)?;
-    Ok(Json(db.advance_transfer(id, &user.full_name, req.co_signer.as_deref())?))
+    Ok(Json(db.advance_transfer(id, &user.full_name, &user.role, req.co_signer.as_deref())?))
 }
 
 pub async fn list_prescriptions(
@@ -238,7 +238,7 @@ pub async fn advance_prescription(
         ],
     )?;
     let mut db = lock_db(&state)?;
-    Ok(Json(db.advance_prescription(id, &user.full_name, req.co_signer.as_deref())?))
+    Ok(Json(db.advance_prescription(id, &user.full_name, &user.role, req.co_signer.as_deref())?))
 }
 
 pub async fn compliance_report(
