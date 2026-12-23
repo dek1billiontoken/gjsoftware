@@ -7,6 +7,7 @@ services:
       GJ_BIND_ADDR: 0.0.0.0:8080
       GJ_DB_PATH: /app/data/gjsoftware.db
       GJ_JWT_SECRET: ${GJ_JWT_SECRET:-change-this-production-secret}
+      GJ_DATA_KEY: ${GJ_DATA_KEY:-change-this-production-phi-key}
     volumes:
       - gjdata:/app/data
     ports:

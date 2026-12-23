@@ -5,8 +5,10 @@ import type {
   ComplianceReport,
   ControlledSchedule,
   DashboardSummary,
+  DlpStatusSummary,
   DrugLot,
   DrugMaster,
+  ExportAuditResponse,
   LoginResponse,
   PackageTier,
   Prescription,
@@ -149,5 +151,11 @@ export const api = {
     }),
   complianceReport: () => request<ComplianceReport>("/reports/compliance"),
   auditLogs: () => request<AuditLogResponse>("/audit-logs"),
+  dlpStatus: () => request<DlpStatusSummary>("/dlp/status"),
+  dlpExportAudit: (dataset: string, row_count: number) =>
+    request<ExportAuditResponse>("/dlp/export-audit", {
+      method: "POST",
+      body: JSON.stringify({ dataset, row_count }),
+    }),
   packages: () => request<PackageTier[]>("/packages"),
 };

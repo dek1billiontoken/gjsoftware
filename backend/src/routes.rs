@@ -5,12 +5,15 @@ use axum::{
     http::HeaderMap,
     Json,
 };
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
     auth::{issue_token, require_roles, verify_token, AuthUser, UserRole},
     db::PharmacyDb,
+    dlp::{mask_hn, mask_patient_name, should_mask_phi, DlpGuard, DlpStatusSummary},
     error::{AppError, AppResult},
     models::{
         AdvanceActionRequest, BarcodeLookupResult, ComplianceReport, CreateDrugRequest,
@@ -23,6 +26,7 @@ use crate::{
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Mutex<PharmacyDb>>,
+    pub dlp: Arc<Mutex<DlpGuard>>,
     pub jwt_secret: Arc<String>,
 }
 
@@ -31,6 +35,13 @@ fn lock_db(state: &AppState) -> AppResult<std::sync::MutexGuard<'_, PharmacyDb>>
         .db
         .lock()
         .map_err(|_| AppError::Database("database lock poisoned".into()))
+}
+
+fn lock_dlp(state: &AppState) -> AppResult<std::sync::MutexGuard<'_, DlpGuard>> {
+    state
+        .dlp
+        .lock()
+        .map_err(|_| AppError::Database("dlp guard lock poisoned".into()))
 }
 
 fn extract_user(headers: &HeaderMap, state: &AppState) -> AppResult<AuthUser> {
@@ -44,12 +55,34 @@ fn extract_user(headers: &HeaderMap, state: &AppState) -> AppResult<AuthUser> {
     verify_token(token.trim(), &state.jwt_secret)
 }
 
+fn apply_rx_mask(mut list: Vec<Prescription>, role: &UserRole) -> Vec<Prescription> {
+    if should_mask_phi(role) {
+        for rx in &mut list {
+            rx.patient_name = mask_patient_name(&rx.patient_name);
+            rx.patient_hn = mask_hn(&rx.patient_hn);
+            rx.allergies = vec!["[MASKED BY PDPA]".into()];
+        }
+    }
+    list
+}
+
+fn apply_recall_mask(mut report: RecallReport, role: &UserRole) -> RecallReport {
+    if should_mask_phi(role) {
+        for pt in &mut report.dispensed_patients {
+            pt.patient_name = mask_patient_name(&pt.patient_name);
+            pt.patient_hn = mask_hn(&pt.patient_hn);
+        }
+    }
+    report
+}
+
 pub async fn health() -> Json<Value> {
     Json(json!({
         "service": "GJSoftware Hospital Pharmacy API",
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-        "storage": "sqlite-wal"
+        "storage": "sqlite-wal",
+        "dlp": "aes-256-gcm + pdpa-masking + rate-limit"
     }))
 }
 
@@ -57,16 +90,109 @@ pub async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<Json<LoginResponse>> {
-    let user = {
+    {
+        let mut dlp = lock_dlp(&state)?;
+        dlp.check_login_allowed(&req.username)?;
+    }
+
+    let auth_res = {
         let db = lock_db(&state)?;
-        db.authenticate(&req.username, &req.password)?
+        db.authenticate(&req.username, &req.password)
     };
-    let token = issue_token(&user, &state.jwt_secret)?;
-    Ok(Json(LoginResponse { token, user }))
+
+    match auth_res {
+        Ok(user) => {
+            lock_dlp(&state)?.clear_failed_login(&req.username);
+            let token = issue_token(&user, &state.jwt_secret)?;
+            Ok(Json(LoginResponse { token, user }))
+        }
+        Err(err) => {
+            let locked = lock_dlp(&state)?.record_failed_login(&req.username);
+            if locked {
+                let db = lock_db(&state)?;
+                let _ = db.append_audit(
+                    &req.username,
+                    None,
+                    "DLP_AUTH_LOCKOUT",
+                    "auth",
+                    &req.username,
+                    "Account locked for 5 minutes after 5 consecutive failed login attempts",
+                );
+            }
+            Err(err)
+        }
+    }
 }
 
 pub async fn me(headers: HeaderMap, State(state): State<AppState>) -> AppResult<Json<AuthUser>> {
     Ok(Json(extract_user(&headers, &state)?))
+}
+
+pub async fn dlp_status(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<DlpStatusSummary>> {
+    let _user = extract_user(&headers, &state)?;
+    let dlp = lock_dlp(&state)?;
+    Ok(Json(dlp.summary()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportAuditRequest {
+    pub dataset: String,
+    pub row_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportAuditResponse {
+    pub allowed: bool,
+    pub watermark: String,
+    pub exported_at: String,
+}
+
+pub async fn dlp_export_audit(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<ExportAuditRequest>,
+) -> AppResult<Json<ExportAuditResponse>> {
+    let user = extract_user(&headers, &state)?;
+    // Strict PDPA/DLP gate: only Admin & Pharmacist may export bulk hospital reports
+    require_roles(&user, &[UserRole::Admin, UserRole::Pharmacist])?;
+
+    let quota_res = lock_dlp(&state)?.check_export_quota(&user.username);
+    if let Err(err) = quota_res {
+        let db = lock_db(&state)?;
+        let _ = db.append_audit(
+            &user.full_name,
+            None,
+            "DLP_ALERT_EXPORT_BLOCKED",
+            "dlp",
+            &req.dataset,
+            &format!("Blocked excessive export of '{}' ({} rows)", req.dataset, req.row_count),
+        );
+        return Err(err);
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let watermark = format!(
+        "CONFIDENTIAL - GJSOFTWARE HOSPITAL DLP | Exported by: {} ({}) | At: {} | Unauthorized sharing prohibited",
+        user.full_name, user.username, now
+    );
+    let db = lock_db(&state)?;
+    db.append_audit(
+        &user.full_name,
+        None,
+        "DLP_DATA_EXPORT",
+        "export",
+        &req.dataset,
+        &format!("Exported {} rows from '{}' with DLP watermark", req.row_count, req.dataset),
+    )?;
+
+    Ok(Json(ExportAuditResponse {
+        allowed: true,
+        watermark,
+        exported_at: now,
+    }))
 }
 
 pub async fn get_dashboard(
@@ -136,9 +262,22 @@ pub async fn recall_trace(
     State(state): State<AppState>,
     Path(lot_number): Path<String>,
 ) -> AppResult<Json<RecallReport>> {
-    let _user = extract_user(&headers, &state)?;
+    let user = extract_user(&headers, &state)?;
+    let q_res = lock_dlp(&state)?.check_sensitive_query_quota(&user.username);
+    if let Err(err) = q_res {
+        let db = lock_db(&state)?;
+        let _ = db.append_audit(
+            &user.full_name,
+            None,
+            "DLP_ALERT_QUERY_SPIKE",
+            "dlp",
+            &lot_number,
+            "Blocked anomalous burst of patient recall trace lookups",
+        );
+        return Err(err);
+    }
     let db = lock_db(&state)?;
-    Ok(Json(db.recall_trace(&lot_number)?))
+    Ok(Json(apply_recall_mask(db.recall_trace(&lot_number)?, &user.role)))
 }
 
 pub async fn quarantine_recall(
@@ -150,7 +289,10 @@ pub async fn quarantine_recall(
     let user = extract_user(&headers, &state)?;
     require_roles(&user, &[UserRole::Admin, UserRole::Pharmacist])?;
     let mut db = lock_db(&state)?;
-    Ok(Json(db.quarantine_recall(&lot_number, &req.reason, &user.full_name)?))
+    Ok(Json(apply_recall_mask(
+        db.quarantine_recall(&lot_number, &req.reason, &user.full_name)?,
+        &user.role,
+    )))
 }
 
 pub async fn list_transfers(
@@ -198,16 +340,21 @@ pub async fn advance_transfer(
         ],
     )?;
     let mut db = lock_db(&state)?;
-    Ok(Json(db.advance_transfer(id, &user.full_name, &user.role, req.co_signer.as_deref())?))
+    Ok(Json(db.advance_transfer(
+        id,
+        &user.full_name,
+        &user.role,
+        req.co_signer.as_deref(),
+    )?))
 }
 
 pub async fn list_prescriptions(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<Prescription>>> {
-    let _user = extract_user(&headers, &state)?;
+    let user = extract_user(&headers, &state)?;
     let db = lock_db(&state)?;
-    Ok(Json(db.list_prescriptions()?))
+    Ok(Json(apply_rx_mask(db.list_prescriptions()?, &user.role)))
 }
 
 pub async fn create_prescription(
@@ -238,16 +385,28 @@ pub async fn advance_prescription(
         ],
     )?;
     let mut db = lock_db(&state)?;
-    Ok(Json(db.advance_prescription(id, &user.full_name, &user.role, req.co_signer.as_deref())?))
+    Ok(Json(db.advance_prescription(
+        id,
+        &user.full_name,
+        &user.role,
+        req.co_signer.as_deref(),
+    )?))
 }
 
 pub async fn compliance_report(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> AppResult<Json<ComplianceReport>> {
-    let _user = extract_user(&headers, &state)?;
+    let user = extract_user(&headers, &state)?;
     let db = lock_db(&state)?;
-    Ok(Json(db.compliance_report()?))
+    let mut report = db.compliance_report()?;
+    if should_mask_phi(&user.role) {
+        for row in &mut report.controlled_dispense_log {
+            row.patient_name = mask_patient_name(&row.patient_name);
+            row.patient_hn = mask_hn(&row.patient_hn);
+        }
+    }
+    Ok(Json(report))
 }
 
 pub async fn list_audit_logs(
