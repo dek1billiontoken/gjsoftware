@@ -18,8 +18,10 @@ use crate::{
     models::{
         AdvanceActionRequest, BarcodeLookupResult, ComplianceReport, CreateDrugRequest,
         CreatePrescriptionRequest, CreateTransferRequest, CreateUserRequest, DashboardSummary, DrugLot, DrugMaster,
-        LoginRequest, LoginResponse, PackageTier, PatientPortalLookupRequest, PatientPortalView, PatientRegistryEntry, Prescription, UpsertPatientRequest, QuarantineRequest, RecallReport,
-        ReceiveLotRequest, WardTransfer,
+        LoginRequest, LoginResponse, PackageTier, PatientLocationUpdateRequest,
+        PatientPortalLookupRequest, PatientPortalView, PatientRegistryEntry,
+        PatientSelfRegisterRequest, Prescription, UpsertPatientRequest, QuarantineRequest,
+        RecallReport, ReceiveLotRequest, WardTransfer,
     },
 };
 
@@ -429,6 +431,22 @@ pub async fn patient_portal_lookup(
     }
 }
 
+pub async fn patient_portal_register(
+    State(state): State<AppState>,
+    Json(req): Json<PatientSelfRegisterRequest>,
+) -> AppResult<Json<PatientPortalView>> {
+    let db = lock_db(&state)?;
+    Ok(Json(db.patient_self_register(req)?))
+}
+
+pub async fn patient_portal_update_location(
+    State(state): State<AppState>,
+    Json(req): Json<PatientLocationUpdateRequest>,
+) -> AppResult<Json<PatientPortalView>> {
+    let db = lock_db(&state)?;
+    Ok(Json(db.patient_update_location(req)?))
+}
+
 pub async fn list_patients(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -446,6 +464,11 @@ pub async fn list_patients(
             if !pt.allergies.is_empty() {
                 pt.allergies = vec!["[MASKED BY PDPA]".into()];
             }
+            if !pt.address.is_empty() {
+                pt.address = "[MASKED BY PDPA]".into();
+            }
+            pt.latitude = None;
+            pt.longitude = None;
         }
     }
     Ok(Json(registry))

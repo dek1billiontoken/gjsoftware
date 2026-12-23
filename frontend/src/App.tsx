@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
 import { DrugMapView } from "./components/DrugMapView";
+import { PatientAppAuth } from "./components/PatientAppAuth";
+import { PatientLocationCard } from "./components/PatientLocationCard";
 import type {
   AuditLogResponse,
   AuthUser,
@@ -109,6 +111,7 @@ export default function App() {
   const [loginUser, setLoginUser] = useState("pharm1");
   const [loginPass, setLoginPass] = useState("pharm123");
   const [loginMode, setLoginMode] = useState<"staff" | "patient">("staff");
+  const [patientRegWide, setPatientRegWide] = useState(false);
   const [portalHn, setPortalHn] = useState("HN6901042");
   const [portalName, setPortalName] = useState("นายสมชาย วัฒนากูล");
   const [patientPortal, setPatientPortal] = useState<PatientPortalView | null>(null);
@@ -666,6 +669,15 @@ export default function App() {
             </div>
           </div>
 
+          <PatientLocationCard
+            patient={patientPortal}
+            onUpdated={(updated, msg) => {
+              setPatientPortal(updated);
+              showToast("ok", msg);
+            }}
+            onError={(msg) => showToast("err", msg)}
+          />
+
           <div className="sheet" style={{ marginBottom: 16 }}>
             <div className="sheet-head">
               <h3>สถานะการรับยาวันนี้ ({patientPortal.active_prescriptions.length} รายการ)</h3>
@@ -756,7 +768,14 @@ export default function App() {
     ];
     return (
       <div className="login-shell">
-        <div className="login-card">
+        <div
+          className="login-card"
+          style={
+            loginMode === "patient" && patientRegWide
+              ? { maxWidth: 640 }
+              : undefined
+          }
+        >
           <h1 className="login-title">
             <Activity size={24} color="#0c7c72" /> GJSoftware
           </h1>
@@ -780,34 +799,14 @@ export default function App() {
           </div>
 
           {loginMode === "patient" ? (
-            <form onSubmit={(e) => void handlePatientPortalLogin(e)}>
-              <div className="field">
-                <label>เลขประจำตัวผู้ป่วย (HN)</label>
-                <input
-                  className="input"
-                  value={portalHn}
-                  onChange={(e) => setPortalHn(e.target.value)}
-                  placeholder="เช่น HN6901042"
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>ชื่อผู้ป่วย (เพื่อยืนยันตัวตน)</label>
-                <input
-                  className="input"
-                  value={portalName}
-                  onChange={(e) => setPortalName(e.target.value)}
-                  placeholder="เช่น นายสมชาย วัฒนากูล"
-                  required
-                />
-              </div>
-              <button className="btn btn-primary" style={{ width: "100%", marginTop: 4 }}>
-                เข้าดูรายการยาของฉัน
-              </button>
-              <div style={{ marginTop: 14, fontSize: "0.78rem", color: "var(--muted)" }}>
-                ข้อมูลผู้ป่วยเข้ารหัส AES-256-GCM และแสดงเฉพาะรายการยาของท่านเท่านั้น
-              </div>
-            </form>
+            <PatientAppAuth
+              onModeChange={setPatientRegWide}
+              onSuccess={(view, msg) => {
+                setPatientPortal(view);
+                showToast("ok", msg);
+              }}
+              onError={(msg) => showToast("err", msg)}
+            />
           ) : (
             <form onSubmit={(e) => void handleLogin(e)}>
           <div className="field">
@@ -1338,6 +1337,7 @@ export default function App() {
               lots={lots}
               transfers={transfers}
               prescriptions={prescriptions}
+              patients={patients}
               onGoTransfers={() => setTab("transfers")}
               onGoDispensing={() => setTab("dispensing")}
               onGoLots={() => setTab("lots")}

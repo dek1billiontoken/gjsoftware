@@ -486,6 +486,14 @@ pub struct PatientRegistryEntry {
     pub date_of_birth: String,
     pub chronic_conditions: Vec<String>,
     pub allergies: Vec<String>,
+    pub address: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub pdpa_consent: bool,
+    pub pdpa_consent_version: String,
+    pub pdpa_consent_at: Option<DateTime<Utc>>,
+    pub location_consent: bool,
+    pub location_updated_at: Option<DateTime<Utc>>,
     pub total_prescriptions: usize,
     pub total_units_dispensed: u32,
     pub has_controlled_or_had: bool,
@@ -497,6 +505,33 @@ pub struct PatientRegistryEntry {
 pub struct PatientPortalLookupRequest {
     pub patient_hn: String,
     pub patient_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PatientSelfRegisterRequest {
+    pub patient_hn: Option<String>,
+    pub patient_name: String,
+    pub phone: String,
+    pub date_of_birth: String,
+    pub coverage_scheme: String,
+    pub allergies: Vec<String>,
+    pub address: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub pdpa_consent: bool,
+    pub pdpa_consent_version: String,
+    pub location_consent: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PatientLocationUpdateRequest {
+    pub patient_hn: String,
+    pub patient_name: String,
+    pub address: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub location_consent: bool,
+    pub pdpa_consent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -518,8 +553,17 @@ pub struct PatientPortalMedItem {
 pub struct PatientPortalView {
     pub patient_hn: String,
     pub patient_name: String,
+    pub phone: String,
     pub coverage_scheme: String,
     pub allergies: Vec<String>,
+    pub address: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub pdpa_consent: bool,
+    pub pdpa_consent_version: String,
+    pub pdpa_consent_at: Option<DateTime<Utc>>,
+    pub location_consent: bool,
+    pub location_updated_at: Option<DateTime<Utc>>,
     pub active_prescriptions: Vec<PatientPortalMedItem>,
     pub completed_prescriptions: Vec<PatientPortalMedItem>,
 }

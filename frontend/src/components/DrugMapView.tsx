@@ -11,18 +11,21 @@ import {
   Package,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Snowflake,
+  Users,
 } from "lucide-react";
 import type {
   DrugLot,
   DrugMaster,
+  PatientRegistryEntry,
   Prescription,
   TransferStatus,
   WardTransfer,
 } from "../types";
 
 type MapMode = "geo" | "floor";
-type MapFilter = "all" | "alert" | "controlled" | "transfer";
+type MapFilter = "all" | "alert" | "controlled" | "transfer" | "patients";
 
 interface LocationMeta {
   code: string;
@@ -170,6 +173,7 @@ interface DrugMapViewProps {
   lots: DrugLot[];
   transfers: WardTransfer[];
   prescriptions: Prescription[];
+  patients: PatientRegistryEntry[];
   onGoTransfers: () => void;
   onGoDispensing: () => void;
   onGoLots: () => void;
@@ -180,6 +184,7 @@ export function DrugMapView({
   lots,
   transfers,
   prescriptions,
+  patients,
   onGoTransfers,
   onGoDispensing,
   onGoLots,
@@ -188,6 +193,7 @@ export function DrugMapView({
   const [filter, setFilter] = useState<MapFilter>("all");
   const [search, setSearch] = useState("");
   const [selectedCode, setSelectedCode] = useState<string>("MAIN-PHARM");
+  const [selectedPatientHn, setSelectedPatientHn] = useState<string | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const leafletMapRef = useRef<L.Map | null>(null);
@@ -301,7 +307,23 @@ export function DrugMapView({
     });
   }, [lots, transfers, prescriptions, drugById, search]);
 
+  const trackedPatients = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return patients.filter((p) => {
+      if (!p.location_consent || p.latitude === null || p.longitude === null) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.patient_hn.toLowerCase().includes(q) ||
+        p.patient_name.toLowerCase().includes(q) ||
+        p.address.toLowerCase().includes(q)
+      );
+    });
+  }, [patients, search]);
+
   const filteredLocations = useMemo(() => {
+    if (filter === "patients") return [];
     return locations.filter((loc) => {
       if (!loc.matchesSearch) return false;
       if (filter === "alert") return loc.severity === "critical";
@@ -316,6 +338,14 @@ export function DrugMapView({
     for (const l of locations) m.set(l.meta.code, l);
     return m;
   }, [locations]);
+
+  const selectedPatient = useMemo(
+    () =>
+      selectedPatientHn
+        ? trackedPatients.find((p) => p.patient_hn === selectedPatientHn) ?? null
+        : null,
+    [trackedPatients, selectedPatientHn]
+  );
 
   const selected =
     locationByCode.get(selectedCode) ?? filteredLocations[0] ?? locations[0];
@@ -403,12 +433,54 @@ export function DrugMapView({
       });
 
       const marker = L.marker([loc.meta.lat, loc.meta.lng], { icon }).addTo(map);
-      marker.on("click", () => setSelectedCode(loc.meta.code));
+      marker.on("click", () => {
+        setSelectedPatientHn(null);
+        setSelectedCode(loc.meta.code);
+      });
       marker.bindTooltip(
         `<strong>${loc.meta.name}</strong><br/>สต็อก: ${loc.totalQty.toLocaleString()} หน่วย • ${loc.lots.length} Lot`,
         { direction: "top", offset: [0, -14] }
       );
       bounds.push([loc.meta.lat, loc.meta.lng]);
+    }
+
+    // Draw consented patient GPS pins & delivery line from OPD-ROOM-1
+    const opdLoc = locationByCode.get("OPD-ROOM-1") ?? locationByCode.get("MAIN-PHARM");
+    for (const pt of trackedPatients) {
+      if (pt.latitude === null || pt.longitude === null) continue;
+      if (opdLoc) {
+        L.polyline(
+          [
+            [opdLoc.meta.lat, opdLoc.meta.lng],
+            [pt.latitude, pt.longitude],
+          ],
+          {
+            color: "#6366f1",
+            weight: 2.5,
+            dashArray: "5 7",
+            opacity: 0.75,
+          }
+        ).addTo(map);
+      }
+      const isSelPt = selectedPatientHn === pt.patient_hn;
+      const pIcon = L.divIcon({
+        className: "gj-map-pin-wrap",
+        html: `
+          <div class="gj-map-pin ${isSelPt ? "selected" : ""}" style="--pin-color:#6366f1">
+            <span class="gj-map-pin-dot"></span>
+            <span class="gj-map-pin-code">ผู้ป่วย ${pt.patient_hn}</span>
+          </div>
+        `,
+        iconSize: [140, 32],
+        iconAnchor: [70, 16],
+      });
+      const pm = L.marker([pt.latitude, pt.longitude], { icon: pIcon }).addTo(map);
+      pm.on("click", () => setSelectedPatientHn(pt.patient_hn));
+      pm.bindTooltip(
+        `<strong>${pt.patient_name} (${pt.patient_hn})</strong><br/>${pt.address || "แชร์พิกัด GPS (ยินยอม PDPA)"}`,
+        { direction: "top", offset: [0, -14] }
+      );
+      bounds.push([pt.latitude, pt.longitude]);
     }
 
     if (bounds.length > 1) {
@@ -421,7 +493,15 @@ export function DrugMapView({
       map.remove();
       leafletMapRef.current = null;
     };
-  }, [mode, filteredLocations, transfers, locationByCode, selected?.meta.code]);
+  }, [
+    mode,
+    filteredLocations,
+    trackedPatients,
+    transfers,
+    locationByCode,
+    selected?.meta.code,
+    selectedPatientHn,
+  ]);
 
   return (
     <>
@@ -470,6 +550,13 @@ export function DrugMapView({
           <div className="kpi-sub">แสดงเส้นทางเคลื่อนย้ายยาแบบ Live</div>
         </div>
         <div className="kpi">
+          <div className="kpi-label">ผู้ป่วยที่แชร์พิกัด (ยินยอม PDPA)</div>
+          <div className="kpi-value" style={{ color: "#6366f1" }}>
+            {trackedPatients.length}
+          </div>
+          <div className="kpi-sub">สมัครผ่านแอปผู้ป่วยและยินยอมติดตาม</div>
+        </div>
+        <div className="kpi">
           <div className="kpi-label">จุดที่มีแจ้งเตือนวิกฤต</div>
           <div className="kpi-value" style={{ color: "var(--critical)" }}>
             {alertLocationsCount}
@@ -492,6 +579,7 @@ export function DrugMapView({
             {(
               [
                 { id: "all", label: "ทั้งหมด" },
+                { id: "patients", label: `ผู้ป่วยที่ติดตามพิกัด (${trackedPatients.length})` },
                 { id: "alert", label: "แจ้งเตือน / ใกล้หมดอายุ" },
                 { id: "controlled", label: "ยาควบคุม / Cold-Chain" },
                 { id: "transfer", label: "มีใบเบิก-โอนยา" },
@@ -526,6 +614,9 @@ export function DrugMapView({
               </span>
               <span>
                 <i className="legend-dot critical" /> แจ้งเตือนวิกฤต
+              </span>
+              <span>
+                <i className="legend-dot patient" /> ผู้ป่วย (PDPA GPS)
               </span>
             </div>
           </div>
@@ -718,23 +809,102 @@ export function DrugMapView({
             </div>
           )}
 
-          {/* Quick location pills below map */}
+          {/* Quick location & tracked patient pills below map */}
           <div className="chip-row" style={{ marginTop: 12 }}>
             {filteredLocations.map((loc) => (
               <button
                 key={loc.meta.code}
-                className={`chip ${selected?.meta.code === loc.meta.code ? "active" : ""}`}
-                onClick={() => setSelectedCode(loc.meta.code)}
+                className={`chip ${!selectedPatient && selected?.meta.code === loc.meta.code ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedPatientHn(null);
+                  setSelectedCode(loc.meta.code);
+                }}
               >
                 <MapPin size={12} style={{ marginRight: 4, verticalAlign: "-2px" }} />
                 {loc.meta.code} ({loc.totalQty.toLocaleString()})
+              </button>
+            ))}
+            {trackedPatients.map((pt) => (
+              <button
+                key={pt.patient_hn}
+                className={`chip ${selectedPatient?.patient_hn === pt.patient_hn ? "active" : ""}`}
+                onClick={() => {
+                  setMode("geo");
+                  setSelectedPatientHn(pt.patient_hn);
+                }}
+              >
+                <Users size={12} style={{ marginRight: 4, verticalAlign: "-2px" }} />
+                {pt.patient_name} ({pt.patient_hn})
               </button>
             ))}
           </div>
         </div>
 
         {/* Right inspector panel */}
-        {selected && (
+        {selectedPatient ? (
+          <div className="sheet map-inspector">
+            <div className="map-inspector-head">
+              <div>
+                <span className="mono" style={{ color: "#6366f1", fontWeight: 700 }}>
+                  ผู้ป่วย • {selectedPatient.patient_hn}
+                </span>
+                <h3 style={{ margin: "4px 0 2px" }}>{selectedPatient.patient_name}</h3>
+                <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--muted)" }}>
+                  สิทธิ์: {selectedPatient.coverage_scheme}
+                  {selectedPatient.phone ? ` • โทร: ${selectedPatient.phone}` : ""}
+                </p>
+              </div>
+              <span className="badge b-ok">
+                <ShieldCheck size={12} style={{ verticalAlign: "-2px" }} /> PDPA ยินยอมแล้ว
+              </span>
+            </div>
+
+            <div className="map-section">
+              <div className="map-section-title">
+                <MapPin size={15} /> ที่อยู่และพิกัด GPS ล่าสุด
+              </div>
+              <div className="map-list-item" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+                <div style={{ fontSize: "0.86rem", fontWeight: 600 }}>
+                  {selectedPatient.address || "ไม่ได้ระบุรายละเอียดที่อยู่"}
+                </div>
+                <div className="mono" style={{ color: "var(--muted)" }}>
+                  GPS: {selectedPatient.latitude}, {selectedPatient.longitude}
+                </div>
+                {selectedPatient.location_updated_at && (
+                  <div style={{ fontSize: "0.76rem", color: "var(--muted)" }}>
+                    อัปเดตล่าสุด:{" "}
+                    {new Date(selectedPatient.location_updated_at).toLocaleString("th-TH")}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="map-section">
+              <div className="map-section-title">
+                <ClipboardList size={15} /> ประวัติการจ่ายยา ({selectedPatient.dispense_history.length})
+              </div>
+              {selectedPatient.dispense_history.length === 0 ? (
+                <div className="map-empty">ยังไม่มีประวัติการจ่ายยา</div>
+              ) : (
+                <div className="map-list">
+                  {selectedPatient.dispense_history.map((h, idx) => (
+                    <div key={`${h.rx_id}-${idx}`} className="map-list-item">
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: "0.85rem" }}>
+                          {h.drug_name} × {h.quantity}
+                        </div>
+                        <div className="mono" style={{ color: "var(--muted)" }}>
+                          {h.rx_no}
+                        </div>
+                      </div>
+                      <span className="badge b-ok">{h.status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : selected && (
           <div className="sheet map-inspector">
             <div className="map-inspector-head">
               <div>

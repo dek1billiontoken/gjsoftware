@@ -169,6 +169,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ patient_hn, patient_name }),
     }),
+  patientPortalRegister: (payload: import("./types").PatientSelfRegisterPayload) =>
+    request<PatientPortalView>("/patient-portal/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  patientPortalUpdateLocation: (payload: import("./types").PatientLocationUpdatePayload) =>
+    request<PatientPortalView>("/patient-portal/location", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   createPrescription: (payload: {
     patient_hn: string;
     patient_name: string;

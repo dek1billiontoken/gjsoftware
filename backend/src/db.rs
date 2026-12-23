@@ -12,7 +12,9 @@ use crate::{
     models::{
         AuditLogEntry, BarcodeLookupResult, ComplianceReport, ControlledDispenseRecord,
         ControlledSchedule, CreateDrugRequest, CreatePrescriptionRequest, CreateTransferRequest, CreateUserRequest,
-        DashboardSummary, DrugLot, DrugMaster, LotStatus, NearExpiryLotView, PackageTier, PatientDispenseRecord, PatientPortalMedItem, PatientPortalView, PatientRegistryEntry, UpsertPatientRequest,
+        DashboardSummary, DrugLot, DrugMaster, LotStatus, NearExpiryLotView, PackageTier,
+        PatientDispenseRecord, PatientLocationUpdateRequest, PatientPortalMedItem,
+        PatientPortalView, PatientRegistryEntry, PatientSelfRegisterRequest, UpsertPatientRequest,
         Prescription, PrescriptionItem, RecallLotDetail, RecallPatientExposure, RecallReport,
         ReceiveLotRequest, ReorderSuggestion, RxStatus, SafetyAlert, TransferStatus, WardTransfer,
     },
@@ -164,6 +166,14 @@ impl PharmacyDb {
                 coverage_scheme TEXT NOT NULL DEFAULT 'UC',
                 allergies_json TEXT NOT NULL DEFAULT '[]',
                 chronic_conditions_json TEXT NOT NULL DEFAULT '[]',
+                address TEXT NOT NULL DEFAULT '',
+                latitude REAL,
+                longitude REAL,
+                pdpa_consent INTEGER NOT NULL DEFAULT 0,
+                pdpa_consent_version TEXT NOT NULL DEFAULT '',
+                pdpa_consent_at TEXT,
+                location_consent INTEGER NOT NULL DEFAULT 0,
+                location_updated_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -182,6 +192,18 @@ impl PharmacyDb {
             );
             ",
         )?;
+        for alter in [
+            "ALTER TABLE patients ADD COLUMN address TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE patients ADD COLUMN latitude REAL",
+            "ALTER TABLE patients ADD COLUMN longitude REAL",
+            "ALTER TABLE patients ADD COLUMN pdpa_consent INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE patients ADD COLUMN pdpa_consent_version TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE patients ADD COLUMN pdpa_consent_at TEXT",
+            "ALTER TABLE patients ADD COLUMN location_consent INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE patients ADD COLUMN location_updated_at TEXT",
+        ] {
+            let _ = self.conn.execute(alter, []);
+        }
         Ok(())
     }
 
@@ -342,7 +364,9 @@ impl PharmacyDb {
         {
             let mut stmt = self.conn.prepare(
                 "SELECT patient_hn, patient_name, phone, date_of_birth, coverage_scheme,
-                        allergies_json, chronic_conditions_json, updated_at
+                        allergies_json, chronic_conditions_json, address, latitude, longitude,
+                        pdpa_consent, pdpa_consent_version, pdpa_consent_at,
+                        location_consent, location_updated_at, updated_at
                  FROM patients",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -355,13 +379,42 @@ impl PharmacyDb {
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    r.get::<_, Option<f64>>(8)?,
+                    r.get::<_, Option<f64>>(9)?,
+                    r.get::<_, i64>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, i64>(13)?,
+                    r.get::<_, Option<String>>(14)?,
+                    r.get::<_, String>(15)?,
                 ))
             })?;
             for row in rows {
-                let (hn, enc_name, enc_phone, dob, scheme, enc_allergy, cond_json, updated_str) =
-                    row?;
+                let (
+                    hn,
+                    enc_name,
+                    enc_phone,
+                    dob,
+                    scheme,
+                    enc_allergy,
+                    cond_json,
+                    enc_addr,
+                    lat,
+                    lng,
+                    pdpa_int,
+                    pdpa_ver,
+                    pdpa_at_str,
+                    loc_int,
+                    loc_at_str,
+                    updated_str,
+                ) = row?;
                 let name = self.phi_cipher.decrypt(&enc_name);
                 let phone = self.phi_cipher.decrypt(&enc_phone);
+                let address = if enc_addr.is_empty() {
+                    String::new()
+                } else {
+                    self.phi_cipher.decrypt(&enc_addr)
+                };
                 let allergies: Vec<String> =
                     serde_json::from_str(&self.phi_cipher.decrypt(&enc_allergy)).unwrap_or_default();
                 let chronic_conditions: Vec<String> =
@@ -369,6 +422,16 @@ impl PharmacyDb {
                 let updated_at = DateTime::parse_from_rfc3339(&updated_str)
                     .map(|d| d.with_timezone(&Utc))
                     .unwrap_or_else(|_| Utc::now());
+                let pdpa_consent_at = pdpa_at_str.and_then(|s| {
+                    DateTime::parse_from_rfc3339(&s)
+                        .ok()
+                        .map(|d| d.with_timezone(&Utc))
+                });
+                let location_updated_at = loc_at_str.and_then(|s| {
+                    DateTime::parse_from_rfc3339(&s)
+                        .ok()
+                        .map(|d| d.with_timezone(&Utc))
+                });
                 by_hn.insert(
                     hn.clone(),
                     PatientRegistryEntry {
@@ -381,6 +444,14 @@ impl PharmacyDb {
                         last_ward_code: None,
                         chronic_conditions,
                         allergies,
+                        address,
+                        latitude: if loc_int != 0 { lat } else { None },
+                        longitude: if loc_int != 0 { lng } else { None },
+                        pdpa_consent: pdpa_int != 0,
+                        pdpa_consent_version: pdpa_ver,
+                        pdpa_consent_at,
+                        location_consent: loc_int != 0,
+                        location_updated_at,
                         total_prescriptions: 0,
                         total_units_dispensed: 0,
                         has_controlled_or_had: false,
@@ -407,6 +478,14 @@ impl PharmacyDb {
                     date_of_birth: String::new(),
                     chronic_conditions: Vec::new(),
                     allergies: Vec::new(),
+                    address: String::new(),
+                    latitude: None,
+                    longitude: None,
+                    pdpa_consent: false,
+                    pdpa_consent_version: String::new(),
+                    pdpa_consent_at: None,
+                    location_consent: false,
+                    location_updated_at: None,
                     total_prescriptions: 0,
                     total_units_dispensed: 0,
                     has_controlled_or_had: false,
@@ -755,11 +834,231 @@ impl PharmacyDb {
         Ok(PatientPortalView {
             patient_hn: pt.patient_hn,
             patient_name: pt.patient_name,
+            phone: pt.phone,
             coverage_scheme: pt.coverage_scheme,
             allergies: pt.allergies,
+            address: pt.address,
+            latitude: pt.latitude,
+            longitude: pt.longitude,
+            pdpa_consent: pt.pdpa_consent,
+            pdpa_consent_version: pt.pdpa_consent_version,
+            pdpa_consent_at: pt.pdpa_consent_at,
+            location_consent: pt.location_consent,
+            location_updated_at: pt.location_updated_at,
             active_prescriptions,
             completed_prescriptions,
         })
+    }
+
+    pub fn patient_self_register(
+        &self,
+        req: PatientSelfRegisterRequest,
+    ) -> AppResult<PatientPortalView> {
+        if !req.pdpa_consent {
+            return Err(AppError::BadRequest(
+                "กรุณาอ่านเอกสารและยืนยันความยินยอมการเก็บข้อมูลส่วนบุคคลตาม พ.ร.บ. PDPA พ.ศ. 2562 ก่อนลงทะเบียน".into(),
+            ));
+        }
+        let name = req.patient_name.trim().to_string();
+        if name.is_empty() {
+            return Err(AppError::BadRequest("กรุณาระบุชื่อ-นามสกุลผู้ป่วย".into()));
+        }
+
+        let hn = match req.patient_hn.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v) => v.to_uppercase(),
+            None => {
+                let rnd: u32 = rand::random::<u32>() % 90000 + 10000;
+                format!("HN69{rnd}")
+            }
+        };
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let enc_name = self.phi_cipher.encrypt(&name)?;
+        let enc_phone = self.phi_cipher.encrypt(req.phone.trim())?;
+        let enc_address = self.phi_cipher.encrypt(req.address.trim())?;
+        let clean_allergies: Vec<String> = req
+            .allergies
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let enc_allergies = self
+            .phi_cipher
+            .encrypt(&serde_json::to_string(&clean_allergies).unwrap_or_else(|_| "[]".into()))?;
+        let scheme = if req.coverage_scheme.trim().is_empty() {
+            "UC".to_string()
+        } else {
+            req.coverage_scheme.trim().to_string()
+        };
+        let consent_ver = if req.pdpa_consent_version.trim().is_empty() {
+            "PDPA-2562-v1.0".to_string()
+        } else {
+            req.pdpa_consent_version.trim().to_string()
+        };
+        let (lat, lng, loc_at) = if req.location_consent {
+            (
+                req.latitude,
+                req.longitude,
+                if req.latitude.is_some() && req.longitude.is_some() {
+                    Some(now_str.clone())
+                } else {
+                    None
+                },
+            )
+        } else {
+            (None, None, None)
+        };
+
+        self.conn.execute(
+            "INSERT INTO patients (
+                patient_hn, patient_name, phone, date_of_birth, coverage_scheme,
+                allergies_json, chronic_conditions_json, address, latitude, longitude,
+                pdpa_consent, pdpa_consent_version, pdpa_consent_at,
+                location_consent, location_updated_at, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]', ?7, ?8, ?9, 1, ?10, ?11, ?12, ?13, ?11, ?11)
+             ON CONFLICT(patient_hn) DO UPDATE SET
+                patient_name = excluded.patient_name,
+                phone = excluded.phone,
+                date_of_birth = excluded.date_of_birth,
+                coverage_scheme = excluded.coverage_scheme,
+                allergies_json = excluded.allergies_json,
+                address = excluded.address,
+                latitude = excluded.latitude,
+                longitude = excluded.longitude,
+                pdpa_consent = 1,
+                pdpa_consent_version = excluded.pdpa_consent_version,
+                pdpa_consent_at = excluded.pdpa_consent_at,
+                location_consent = excluded.location_consent,
+                location_updated_at = excluded.location_updated_at,
+                updated_at = excluded.updated_at",
+            params![
+                hn,
+                enc_name,
+                enc_phone,
+                req.date_of_birth.trim(),
+                scheme,
+                enc_allergies,
+                enc_address,
+                lat,
+                lng,
+                consent_ver,
+                now_str,
+                if req.location_consent { 1i64 } else { 0i64 },
+                loc_at,
+            ],
+        )?;
+
+        self.append_audit(
+            &hn,
+            None,
+            "PATIENT_APP_REGISTERED",
+            "patient",
+            &hn,
+            &format!(
+                "Patient self-registered via App with PDPA consent ({}) | location_consent={}",
+                consent_ver, req.location_consent
+            ),
+        )?;
+
+        self.patient_portal_lookup(&hn, &name)
+    }
+
+    pub fn patient_update_location(
+        &self,
+        req: PatientLocationUpdateRequest,
+    ) -> AppResult<PatientPortalView> {
+        let verified = self.patient_portal_lookup(&req.patient_hn, &req.patient_name)?;
+        let hn = verified.patient_hn.clone();
+        let now_str = Utc::now().to_rfc3339();
+
+        let new_addr = req
+            .address
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| verified.address.clone());
+        let enc_name = self.phi_cipher.encrypt(&verified.patient_name)?;
+        let enc_phone = self.phi_cipher.encrypt(&verified.phone)?;
+        let enc_allergies = self
+            .phi_cipher
+            .encrypt(&serde_json::to_string(&verified.allergies).unwrap_or_else(|_| "[]".into()))?;
+        let enc_address = self.phi_cipher.encrypt(&new_addr)?;
+
+        let pdpa_ok = req.pdpa_consent.unwrap_or(verified.pdpa_consent);
+        if req.location_consent && !pdpa_ok {
+            return Err(AppError::BadRequest(
+                "กรุณายืนยันความยินยอม PDPA ก่อนเปิดการติดตามตำแหน่งที่ตั้ง".into(),
+            ));
+        }
+
+        let (lat, lng, loc_at) = if req.location_consent {
+            (req.latitude, req.longitude, Some(now_str.clone()))
+        } else {
+            (None, None, None)
+        };
+        let pdpa_ver = if verified.pdpa_consent_version.is_empty() {
+            "PDPA-2562-v1.0".to_string()
+        } else {
+            verified.pdpa_consent_version.clone()
+        };
+        let pdpa_at = verified
+            .pdpa_consent_at
+            .map(|d| d.to_rfc3339())
+            .or_else(|| if pdpa_ok { Some(now_str.clone()) } else { None });
+
+        self.conn.execute(
+            "INSERT INTO patients (
+                patient_hn, patient_name, phone, date_of_birth, coverage_scheme,
+                allergies_json, chronic_conditions_json, address, latitude, longitude,
+                pdpa_consent, pdpa_consent_version, pdpa_consent_at,
+                location_consent, location_updated_at, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, '', ?4, ?5, '[]', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)
+             ON CONFLICT(patient_hn) DO UPDATE SET
+                address = excluded.address,
+                latitude = excluded.latitude,
+                longitude = excluded.longitude,
+                pdpa_consent = excluded.pdpa_consent,
+                pdpa_consent_version = excluded.pdpa_consent_version,
+                pdpa_consent_at = COALESCE(patients.pdpa_consent_at, excluded.pdpa_consent_at),
+                location_consent = excluded.location_consent,
+                location_updated_at = excluded.location_updated_at,
+                updated_at = excluded.updated_at",
+            params![
+                hn,
+                enc_name,
+                enc_phone,
+                verified.coverage_scheme,
+                enc_allergies,
+                enc_address,
+                lat,
+                lng,
+                if pdpa_ok { 1i64 } else { 0i64 },
+                pdpa_ver,
+                pdpa_at,
+                if req.location_consent { 1i64 } else { 0i64 },
+                loc_at,
+                now_str,
+            ],
+        )?;
+
+        self.append_audit(
+            &hn,
+            None,
+            if req.location_consent {
+                "PATIENT_LOCATION_UPDATED"
+            } else {
+                "PATIENT_LOCATION_CONSENT_REVOKED"
+            },
+            "patient",
+            &hn,
+            if req.location_consent {
+                "Patient updated consented address/GPS location via Patient App"
+            } else {
+                "Patient revoked GPS location tracking consent (coordinates cleared per PDPA)"
+            },
+        )?;
+
+        self.patient_portal_lookup(&hn, &verified.patient_name)
     }
 
     pub fn list_audit_logs(&self) -> AppResult<(bool, Vec<AuditLogEntry>)> {

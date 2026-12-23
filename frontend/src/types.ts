@@ -264,6 +264,14 @@ export interface PatientRegistryEntry {
   date_of_birth: string;
   chronic_conditions: string[];
   allergies: string[];
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  pdpa_consent: boolean;
+  pdpa_consent_version: string;
+  pdpa_consent_at: string | null;
+  location_consent: boolean;
+  location_updated_at: string | null;
   total_prescriptions: number;
   total_units_dispensed: number;
   has_controlled_or_had: boolean;
@@ -288,8 +296,42 @@ export interface PatientPortalMedItem {
 export interface PatientPortalView {
   patient_hn: string;
   patient_name: string;
+  phone: string;
   coverage_scheme: string;
   allergies: string[];
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  pdpa_consent: boolean;
+  pdpa_consent_version: string;
+  pdpa_consent_at: string | null;
+  location_consent: boolean;
+  location_updated_at: string | null;
   active_prescriptions: PatientPortalMedItem[];
   completed_prescriptions: PatientPortalMedItem[];
+}
+
+export interface PatientSelfRegisterPayload {
+  patient_hn: string | null;
+  patient_name: string;
+  phone: string;
+  date_of_birth: string;
+  coverage_scheme: string;
+  allergies: string[];
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  pdpa_consent: boolean;
+  pdpa_consent_version: string;
+  location_consent: boolean;
+}
+
+export interface PatientLocationUpdatePayload {
+  patient_hn: string;
+  patient_name: string;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  location_consent: boolean;
+  pdpa_consent: boolean | null;
 }

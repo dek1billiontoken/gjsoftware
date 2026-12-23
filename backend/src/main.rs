@@ -97,6 +97,8 @@ async fn main() {
             post(routes::advance_prescription),
         )
         .route("/api/patient-portal/lookup", post(routes::patient_portal_lookup))
+        .route("/api/patient-portal/register", post(routes::patient_portal_register))
+        .route("/api/patient-portal/location", post(routes::patient_portal_update_location))
         .route(
             "/api/patients",
             get(routes::list_patients).post(routes::upsert_patient),
