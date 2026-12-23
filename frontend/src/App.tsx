@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Download,
   FileSpreadsheet,
+  HeartPulse,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -17,6 +18,9 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Stethoscope,
+  Trash2,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
@@ -32,18 +36,22 @@ import type {
   DrugLot,
   DrugMaster,
   PackageTier,
+  PatientPortalView,
   PatientRegistryEntry,
   Prescription,
   RecallReport,
   RxStatus,
   TransferStatus,
+  UserRole,
   WardTransfer,
 } from "./types";
 
 type Tab =
+  | "workbench"
   | "dashboard"
   | "dispensing"
   | "patients"
+  | "register"
   | "transfers"
   | "drugs"
   | "lots"
@@ -97,6 +105,10 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [loginUser, setLoginUser] = useState("pharm1");
   const [loginPass, setLoginPass] = useState("pharm123");
+  const [loginMode, setLoginMode] = useState<"staff" | "patient">("staff");
+  const [portalHn, setPortalHn] = useState("HN6901042");
+  const [portalName, setPortalName] = useState("นายสมชาย วัฒนากูล");
+  const [patientPortal, setPatientPortal] = useState<PatientPortalView | null>(null);
 
   const [tab, setTab] = useState<Tab>("dashboard");
   const [drawer, setDrawer] = useState<DrawerKind>(null);
@@ -111,6 +123,24 @@ export default function App() {
   const [patientFilter, setPatientFilter] = useState("");
   const [patientTag, setPatientTag] = useState<"all" | "allergy" | "ctrl" | "UC" | "SSS" | "OFC">("all");
   const [selectedPatient, setSelectedPatient] = useState<PatientRegistryEntry | null>(null);
+  const [staffUsers, setStaffUsers] = useState<AuthUser[]>([]);
+  const [regSubTab, setRegSubTab] = useState<"patient" | "staff">("patient");
+  const [patientForm, setPatientForm] = useState({
+    patient_hn: "",
+    patient_name: "",
+    phone: "",
+    date_of_birth: "",
+    coverage_scheme: "UC",
+    allergies: "",
+    chronic_conditions: "",
+  });
+  const [staffForm, setStaffForm] = useState({
+    username: "",
+    password: "",
+    full_name: "",
+    role: "doctor" as UserRole,
+    department: "อายุรกรรม",
+  });
   const [compliance, setCompliance] = useState<ComplianceReport | null>(null);
   const [audit, setAudit] = useState<AuditLogResponse | null>(null);
   const [dlpStatus, setDlpStatus] = useState<DlpStatusSummary | null>(null);
@@ -235,6 +265,11 @@ export default function App() {
       setAudit(a);
       setDlpStatus(dlp);
       setPackages(pk);
+      try {
+        setStaffUsers(await api.users());
+      } catch {
+        setStaffUsers([]);
+      }
       if (dr.length > 0) {
         setGrnForm((prev) => (prev.drug_id ? prev : { ...prev, drug_id: dr[0].id }));
         setRxForm((prev) => (prev.drug_id ? prev : { ...prev, drug_id: dr[0].id }));
@@ -262,6 +297,78 @@ export default function App() {
   useEffect(() => {
     if (user) void loadAll();
   }, [user, loadAll]);
+
+  const handleSavePatient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const saved = await api.upsertPatient({
+        patient_hn: patientForm.patient_hn,
+        patient_name: patientForm.patient_name,
+        phone: patientForm.phone,
+        date_of_birth: patientForm.date_of_birth,
+        coverage_scheme: patientForm.coverage_scheme,
+        allergies: patientForm.allergies
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean),
+        chronic_conditions: patientForm.chronic_conditions
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean),
+      });
+      showToast("ok", `บันทึกข้อมูลผู้ป่วย ${saved.patient_hn} (${saved.patient_name}) เรียบร้อยแล้ว`);
+      setPatientForm({
+        patient_hn: "",
+        patient_name: "",
+        phone: "",
+        date_of_birth: "",
+        coverage_scheme: "UC",
+        allergies: "",
+        chronic_conditions: "",
+      });
+      await loadAll();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "บันทึกข้อมูลผู้ป่วยไม่สำเร็จ");
+    }
+  };
+
+  const handleDeletePatient = async (hn: string) => {
+    try {
+      await api.deletePatient(hn);
+      showToast("ok", `ลบข้อมูลผู้ป่วย ${hn} แล้ว`);
+      await loadAll();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "ไม่สามารถลบข้อมูลผู้ป่วยได้");
+    }
+  };
+
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const created = await api.createUser(staffForm);
+      showToast("ok", `ลงทะเบียนบุคลากร ${created.full_name} (${created.username}) เรียบร้อยแล้ว`);
+      setStaffForm({
+        username: "",
+        password: "",
+        full_name: "",
+        role: "doctor",
+        department: "อายุรกรรม",
+      });
+      await loadAll();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "ลงทะเบียนบุคลากรไม่สำเร็จ");
+    }
+  };
+
+  const handleDeleteStaff = async (u: AuthUser) => {
+    try {
+      await api.deleteUser(u.id);
+      showToast("ok", `ลบบัญชีบุคลากร ${u.username} แล้ว`);
+      await loadAll();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "ไม่สามารถลบบัญชีบุคลากรได้");
+    }
+  };
 
   const lockSession = useCallback(
     (reason: string) => {
@@ -327,9 +434,26 @@ export default function App() {
       const res = await api.login(loginUser, loginPass);
       setStoredToken(res.token);
       setUser(res.user);
+      if (res.user.role === "doctor") {
+        setTab("workbench");
+      }
       showToast("ok", `ยินดีต้อนรับ ${res.user.full_name}`);
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง");
+    }
+  };
+
+  const handlePatientPortalLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const view = await api.patientPortalLookup(portalHn, portalName);
+      setPatientPortal(view);
+      showToast("ok", `ยินดีต้อนรับ ${view.patient_name}`);
+    } catch (err) {
+      showToast(
+        "err",
+        err instanceof Error ? err.message : "ไม่พบข้อมูลผู้ป่วย หรือชื่อ-HN ไม่ตรงกัน"
+      );
     }
   };
 
@@ -475,6 +599,150 @@ export default function App() {
 
   if (!authChecked) return null;
 
+  if (patientPortal) {
+    const statusLabel = (st: RxStatus) =>
+      RX_STEPS.find((x) => x.key === st)?.label ?? st;
+    return (
+      <div style={{ minHeight: "100vh", background: "var(--bg)", padding: "24px 16px" }}>
+        <div style={{ maxWidth: 880, margin: "0 auto" }}>
+          <div className="sheet" style={{ marginBottom: 16, borderColor: "var(--brand)" }}>
+            <div className="sheet-head" style={{ alignItems: "flex-start" }}>
+              <div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--brand)", fontWeight: 700 }}>
+                  <HeartPulse size={20} /> หน้าต่างสำหรับผู้ป่วย (Patient Portal)
+                </div>
+                <h2 style={{ marginTop: 6 }}>{patientPortal.patient_name}</h2>
+                <div className="mono" style={{ fontSize: "0.88rem", color: "var(--muted)" }}>
+                  HN: {patientPortal.patient_hn} • สิทธิ์การรักษา: {patientPortal.coverage_scheme}
+                </div>
+              </div>
+              <div className="no-print" style={{ display: "flex", gap: 8 }}>
+                <button className="btn btn-outline btn-sm" onClick={() => window.print()}>
+                  <Printer size={14} /> พิมพ์รายการยา
+                </button>
+                <button
+                  className="btn btn-outline btn-sm"
+                  onClick={() => {
+                    setPatientPortal(null);
+                    showToast("ok", "ออกจากหน้าต่างผู้ป่วยแล้ว");
+                  }}
+                >
+                  <LogOut size={14} /> ออกจากระบบผู้ป่วย
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                marginTop: 12,
+                padding: "12px 14px",
+                borderRadius: 10,
+                background: patientPortal.allergies.length > 0 ? "#fef2f2" : "#f0fdfa",
+                border: `1px solid ${patientPortal.allergies.length > 0 ? "#fecaca" : "#99f6e4"}`,
+              }}
+            >
+              <div style={{ fontWeight: 700, fontSize: "0.9rem", marginBottom: 4 }}>
+                บัตรแจ้งเตือนประวัติแพ้ยา (Allergy Card)
+              </div>
+              {patientPortal.allergies.length === 0 ? (
+                <div style={{ fontSize: "0.88rem", color: "#0f766e" }}>
+                  ยังไม่มีประวัติการแพ้ยาในระบบโรงพยาบาล (หากมีอาการแพ้ยา กรุณาแจ้งแพทย์หรือเภสัชกรทันที)
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                  {patientPortal.allergies.map((a) => (
+                    <span key={a} className="badge b-danger">
+                      แพ้ยา: {a}
+                    </span>
+                  ))}
+                  <span style={{ fontSize: "0.84rem", color: "#991b1b" }}>
+                    กรุณาแสดงบัตรนี้ทุกครั้งเมื่อรับบริการทางการแพทย์
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="sheet" style={{ marginBottom: 16 }}>
+            <div className="sheet-head">
+              <h3>สถานะการรับยาวันนี้ ({patientPortal.active_prescriptions.length} รายการ)</h3>
+            </div>
+            {patientPortal.active_prescriptions.length === 0 ? (
+              <div className="empty-state">ไม่มีใบสั่งยาที่กำลังรอจัดยาในขณะนี้</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {patientPortal.active_prescriptions.map((m, i) => (
+                  <div
+                    key={`${m.rx_no}-${i}`}
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      background: "#fff",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <strong style={{ fontSize: "1rem" }}>{m.drug_name}</strong>
+                      <span className="badge b-warn">{statusLabel(m.status)}</span>
+                    </div>
+                    <div style={{ fontSize: "0.92rem", marginTop: 6 }}>
+                      <strong>วิธีรับประทาน:</strong> {m.dosage_instruction} • จำนวน{" "}
+                      <strong>{m.quantity}</strong> หน่วย
+                    </div>
+                    <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                      <span className="mono" style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
+                        ใบสั่งยา {m.rx_no}
+                      </span>
+                      {m.is_cold_chain && <span className="badge b-neutral">แช่ตู้เย็น 2–8°C</span>}
+                      {m.is_had && <span className="badge b-danger">ยาความเสี่ยงสูง (HAD)</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="sheet">
+            <div className="sheet-head">
+              <h3>รายการยาที่ได้รับแล้วและวิธีใช้ ({patientPortal.completed_prescriptions.length} รายการ)</h3>
+            </div>
+            {patientPortal.completed_prescriptions.length === 0 ? (
+              <div className="empty-state">ยังไม่มีประวัติการรับยาที่เสร็จสิ้น</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {patientPortal.completed_prescriptions.map((m, i) => (
+                  <div
+                    key={`${m.rx_no}-${i}`}
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      background: "var(--surface-alt)",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <strong style={{ fontSize: "1rem" }}>{m.drug_name}</strong>
+                      <span className="badge b-ok">{statusLabel(m.status)}</span>
+                    </div>
+                    <div style={{ fontSize: "0.92rem", marginTop: 6 }}>
+                      <strong>วิธีรับประทาน:</strong> {m.dosage_instruction} • จำนวน{" "}
+                      <strong>{m.quantity}</strong> หน่วย
+                    </div>
+                    <div className="mono" style={{ fontSize: "0.8rem", color: "var(--muted)", marginTop: 4 }}>
+                      {m.rx_no} • {new Date(m.created_at).toLocaleString("th-TH")}
+                      {m.lot_number ? ` • Lot: ${m.lot_number}` : ""}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        {toast && <div className={`toast no-print ${toast.kind === "ok" ? "toast-ok" : "toast-err"}`}>{toast.text}</div>}
+      </div>
+    );
+  }
+
   if (!user) {
     const presets = [
       { label: "เภสัชกร", u: "pharm1", p: "pharm123" },
@@ -485,11 +753,60 @@ export default function App() {
     ];
     return (
       <div className="login-shell">
-        <form className="login-card" onSubmit={(e) => void handleLogin(e)}>
+        <div className="login-card">
           <h1 className="login-title">
             <Activity size={24} color="#0c7c72" /> GJSoftware
           </h1>
           <p className="login-sub">ระบบบริหารคลังยา จ่ายยา และติดตามยาสำหรับโรงพยาบาล</p>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 16 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${loginMode === "staff" ? "btn-primary" : "btn-outline"}`}
+              onClick={() => setLoginMode("staff")}
+            >
+              <Stethoscope size={14} /> แพทย์ / เภสัชกร
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${loginMode === "patient" ? "btn-primary" : "btn-outline"}`}
+              onClick={() => setLoginMode("patient")}
+            >
+              <HeartPulse size={14} /> หน้าต่างสำหรับผู้ป่วย
+            </button>
+          </div>
+
+          {loginMode === "patient" ? (
+            <form onSubmit={(e) => void handlePatientPortalLogin(e)}>
+              <div className="field">
+                <label>เลขประจำตัวผู้ป่วย (HN)</label>
+                <input
+                  className="input"
+                  value={portalHn}
+                  onChange={(e) => setPortalHn(e.target.value)}
+                  placeholder="เช่น HN6901042"
+                  required
+                />
+              </div>
+              <div className="field">
+                <label>ชื่อผู้ป่วย (เพื่อยืนยันตัวตน)</label>
+                <input
+                  className="input"
+                  value={portalName}
+                  onChange={(e) => setPortalName(e.target.value)}
+                  placeholder="เช่น นายสมชาย วัฒนากูล"
+                  required
+                />
+              </div>
+              <button className="btn btn-primary" style={{ width: "100%", marginTop: 4 }}>
+                เข้าดูรายการยาของฉัน
+              </button>
+              <div style={{ marginTop: 14, fontSize: "0.78rem", color: "var(--muted)" }}>
+                ข้อมูลผู้ป่วยเข้ารหัส AES-256-GCM และแสดงเฉพาะรายการยาของท่านเท่านั้น
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={(e) => void handleLogin(e)}>
           <div className="field">
             <label>ชื่อผู้ใช้งาน</label>
             <input
@@ -533,6 +850,8 @@ export default function App() {
             </div>
           </div>
         </form>
+          )}
+        </div>
         {toast && <div className={`toast ${toast.kind === "ok" ? "toast-ok" : "toast-err"}`}>{toast.text}</div>}
       </div>
     );
@@ -594,6 +913,29 @@ export default function App() {
     {
       title: "งานประจำวัน",
       items: [
+        ...(user.role === "doctor" || user.role === "pharmacist" || user.role === "admin"
+          ? [
+              {
+                id: "workbench" as Tab,
+                label:
+                  user.role === "doctor"
+                    ? "หน้าต่างแพทย์"
+                    : "หน้าต่างเภสัชกร",
+                icon:
+                  user.role === "doctor" ? (
+                    <Stethoscope size={17} />
+                  ) : (
+                    <HeartPulse size={17} />
+                  ),
+                count:
+                  user.role === "pharmacist"
+                    ? prescriptions.filter(
+                        (r) => r.status === "ordered" || r.status === "verified" || r.status === "packed"
+                      ).length || undefined
+                    : undefined,
+              },
+            ]
+          : []),
         { id: "dashboard", label: "ภาพรวมวันนี้", icon: <LayoutDashboard size={17} /> },
         {
           id: "dispensing",
@@ -606,6 +948,11 @@ export default function App() {
           label: "ทะเบียนผู้ป่วยรับยา",
           icon: <Users size={17} />,
           count: patients.length || undefined,
+        },
+        {
+          id: "register",
+          label: "ลงทะเบียนจัดการข้อมูล",
+          icon: <UserPlus size={17} />,
         },
         {
           id: "transfers",
@@ -743,6 +1090,238 @@ export default function App() {
                 )}
               </div>
             </div>
+          )}
+
+          {tab === "workbench" && user.role === "doctor" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>หน้าต่างแพทย์ (Doctor Clinical Workbench)</h2>
+                  <p>สั่งจ่ายยาอิเล็กทรอนิกส์ (e-Prescription) ตรวจสอบประวัติแพ้ยา-ปฏิกิริยาระหว่างยา และติดตามสถานะจ่ายยาแบบเรียลไทม์</p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn btn-outline" onClick={() => setTab("patients")}>
+                    <Users size={15} /> ทะเบียนผู้ป่วยรับยา
+                  </button>
+                  <button className="btn btn-primary" onClick={() => setDrawer("new-rx")}>
+                    <Plus size={16} /> สั่งจ่ายยาใหม่ (e-Prescription)
+                  </button>
+                </div>
+              </div>
+
+              <div className="kpi-grid">
+                <div className="kpi">
+                  <div className="kpi-label">ใบสั่งยาทั้งหมดในระบบ</div>
+                  <div className="kpi-value">{prescriptions.length}</div>
+                  <div className="kpi-sub">กำลังดำเนินการ {prescriptions.filter((r) => r.status !== "administered").length} ใบ</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">คำเตือนความปลอดภัย (Allergy / DDI)</div>
+                  <div className="kpi-value" style={{ color: "var(--critical)" }}>
+                    {prescriptions.reduce((acc, r) => acc + r.safety_alerts.length, 0)}
+                  </div>
+                  <div className="kpi-sub">ตรวจจับอัตโนมัติขณะสั่งยา</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">ผู้ป่วยในทะเบียนทั้งหมด</div>
+                  <div className="kpi-value">{patients.length}</div>
+                  <div className="kpi-sub">มีประวัติแพ้ยา {patients.filter((p) => p.allergies.length > 0).length} ราย</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">รายการยาในโรงพยาบาล</div>
+                  <div className="kpi-value">{drugs.length}</div>
+                  <div className="kpi-sub">ยา HAD {drugs.filter((d) => d.is_had).length} รายการ</div>
+                </div>
+              </div>
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>ติดตามสถานะใบสั่งยาของแพทย์</h3>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ผู้ป่วย / HN</th>
+                        <th>รายการยา</th>
+                        <th>คำเตือนคลินิก</th>
+                        <th>สถานะห้องยา</th>
+                        <th>ผู้ป่วย</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {prescriptions.map((rx) => (
+                        <tr key={rx.id}>
+                          <td>
+                            <strong>{rx.patient_name}</strong>
+                            <div className="mono" style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
+                              {rx.patient_hn} • {rx.rx_no}
+                            </div>
+                          </td>
+                          <td>
+                            {rx.items.map((it, idx) => (
+                              <div key={idx}>
+                                {it.drug_name} × {it.quantity}
+                              </div>
+                            ))}
+                          </td>
+                          <td>
+                            {rx.safety_alerts.length === 0 ? (
+                              <span className="badge b-ok">ปลอดภัย</span>
+                            ) : (
+                              rx.safety_alerts.map((al, i) => (
+                                <span key={i} className="badge b-danger" style={{ marginRight: 4 }}>
+                                  {al.rule}
+                                </span>
+                              ))
+                            )}
+                          </td>
+                          <td>
+                            <span className="badge b-neutral">
+                              {RX_STEPS.find((st) => st.key === rx.status)?.label ?? rx.status}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={() => {
+                                const pt = patients.find((p) => p.patient_hn === rx.patient_hn);
+                                if (pt) setSelectedPatient(pt);
+                              }}
+                            >
+                              ดูประวัติรับยา
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === "workbench" && user.role !== "doctor" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>หน้าต่างเภสัชกร (Pharmacist Verification &amp; Dispensing Workbench)</h2>
+                  <p>คิวตรวจใบสั่งยา จัดยา-จ่ายยาตาม FEFO พิมพ์ฉลาก และเฝ้าระวังยาควบคุม / ยาใกล้หมดอายุในหน้าเดียว</p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn btn-outline" onClick={() => setTab("patients")}>
+                    <Users size={15} /> ทะเบียนผู้ป่วยรับยา
+                  </button>
+                  <button className="btn btn-primary" onClick={() => setDrawer("new-rx")}>
+                    <Plus size={16} /> สั่งจ่ายยาใหม่
+                  </button>
+                </div>
+              </div>
+
+              <div className="kpi-grid">
+                <div className="kpi">
+                  <div className="kpi-label">คิวรอตรวจสอบใบสั่งยา</div>
+                  <div className="kpi-value" style={{ color: "var(--brand)" }}>
+                    {prescriptions.filter((r) => r.status === "ordered").length}
+                  </div>
+                  <div className="kpi-sub">Verify DDI &amp; Allergy</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">คิวรอจัดยา / จ่ายยา FEFO</div>
+                  <div className="kpi-value">
+                    {prescriptions.filter((r) => r.status === "verified" || r.status === "packed").length}
+                  </div>
+                  <div className="kpi-sub">ตัดสต็อกอัตโนมัติตามวันหมดอายุ</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">ยาใกล้หมดอายุใน 30 วัน</div>
+                  <div className="kpi-value" style={{ color: "var(--critical)" }}>
+                    {dashboard?.near_expiry_30d ?? 0}
+                  </div>
+                  <div className="kpi-sub">ตรวจสอบในคลังยา FEFO</div>
+                </div>
+                <div className="kpi">
+                  <div className="kpi-label">ใบเบิกยา Ward ที่รอดำเนินการ</div>
+                  <div className="kpi-value">{dashboard?.active_transfers ?? 0}</div>
+                  <div className="kpi-sub">โอนยาระหว่างคลังใหญ่-หอผู้ป่วย</div>
+                </div>
+              </div>
+
+              <div className="sheet">
+                <div className="sheet-head">
+                  <h3>คิวงานห้องยาที่ต้องดำเนินการทันที</h3>
+                </div>
+                {prescriptions.filter((r) => r.status !== "administered").length === 0 ? (
+                  <div className="empty-state">ไม่มีใบสั่งยาค้างในคิวห้องยาขณะนี้</div>
+                ) : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>ผู้ป่วย / HN</th>
+                          <th>รายการยา</th>
+                          <th>สถานะปัจจุบัน</th>
+                          <th>ดำเนินการด่วน</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {prescriptions
+                          .filter((r) => r.status !== "administered")
+                          .map((rx) => {
+                            const stepIdx = RX_STEPS.findIndex((st) => st.key === rx.status);
+                            const nextLabel = RX_STEPS[stepIdx]?.nextAction ?? "";
+                            return (
+                              <tr key={rx.id}>
+                                <td>
+                                  <strong>{rx.patient_name}</strong>
+                                  <div className="mono" style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
+                                    {rx.patient_hn} • {rx.rx_no}
+                                  </div>
+                                </td>
+                                <td>
+                                  {rx.items.map((it, i) => (
+                                    <div key={i}>
+                                      {it.drug_name} × {it.quantity}
+                                      {it.requires_dual_signoff && (
+                                        <span className="badge b-danger" style={{ marginLeft: 6 }}>
+                                          Dual Sign-off
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </td>
+                                <td>
+                                  <span className="badge b-warn">
+                                    {RX_STEPS[stepIdx]?.label ?? rx.status}
+                                  </span>
+                                </td>
+                                <td>
+                                  <div style={{ display: "flex", gap: 6 }}>
+                                    {nextLabel && rx.status !== "dispensed" && (
+                                      <button
+                                        className="btn btn-primary btn-sm"
+                                        onClick={() => void handleAdvanceRx(rx)}
+                                      >
+                                        {nextLabel}
+                                      </button>
+                                    )}
+                                    <button
+                                      className="btn btn-outline btn-sm"
+                                      onClick={() => setPrintRx(rx)}
+                                    >
+                                      <Printer size={13} /> ฉลาก
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
           {tab === "dashboard" && dashboard && (
@@ -1192,6 +1771,364 @@ export default function App() {
                   </div>
                 )}
               </div>
+            </>
+          )}
+
+          {tab === "register" && (
+            <>
+              <div className="page-head">
+                <div>
+                  <h2>ลงทะเบียนและจัดการข้อมูลผู้ป่วย / บุคลากร</h2>
+                  <p>
+                    ลงทะเบียนผู้ป่วยใหม่ แก้ไขประวัติแพ้ยา-โรคประจำตัว (เข้ารหัส AES-256-GCM) และจัดการบัญชีบุคลากรตามสิทธิ์ RBAC
+                  </p>
+                </div>
+                <div className="chip-row">
+                  <button
+                    className={`chip ${regSubTab === "patient" ? "active" : ""}`}
+                    onClick={() => setRegSubTab("patient")}
+                  >
+                    ลงทะเบียนผู้ป่วย ({patients.length})
+                  </button>
+                  <button
+                    className={`chip ${regSubTab === "staff" ? "active" : ""}`}
+                    onClick={() => setRegSubTab("staff")}
+                  >
+                    ลงทะเบียนบุคลากร RBAC ({staffUsers.length})
+                  </button>
+                </div>
+              </div>
+
+              {regSubTab === "patient" ? (
+                <>
+                  <div className="sheet" style={{ marginBottom: 16 }}>
+                    <div className="sheet-head">
+                      <h3>ลงทะเบียนผู้ป่วยใหม่ / อัปเดตประวัติผู้ป่วย</h3>
+                    </div>
+                    <form onSubmit={(e) => void handleSavePatient(e)}>
+                      <div className="field-row">
+                        <div className="field">
+                          <label>เลขประจำตัวผู้ป่วย (HN)</label>
+                          <input
+                            className="input"
+                            value={patientForm.patient_hn}
+                            onChange={(e) =>
+                              setPatientForm({ ...patientForm, patient_hn: e.target.value })
+                            }
+                            placeholder="เช่น HN6908888"
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label>ชื่อ-นามสกุลผู้ป่วย</label>
+                          <input
+                            className="input"
+                            value={patientForm.patient_name}
+                            onChange={(e) =>
+                              setPatientForm({ ...patientForm, patient_name: e.target.value })
+                            }
+                            placeholder="เช่น นางสาวพิมพ์ชนก สดใส"
+                            required
+                          />
+                        </div>
+                        <div className="field">
+                          <label>สิทธิ์การรักษา</label>
+                          <select
+                            className="select"
+                            value={patientForm.coverage_scheme}
+                            onChange={(e) =>
+                              setPatientForm({ ...patientForm, coverage_scheme: e.target.value })
+                            }
+                          >
+                            <option value="UC">UC (บัตรทอง)</option>
+                            <option value="SSS">SSS (ประกันสังคม)</option>
+                            <option value="OFC">OFC (ข้าราชการ)</option>
+                            <option value="SELF">SELF (ชำระเงินเอง)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="field-row">
+                        <div className="field">
+                          <label>เบอร์โทรศัพท์ (เข้ารหัส AES-256-GCM)</label>
+                          <input
+                            className="input"
+                            value={patientForm.phone}
+                            onChange={(e) =>
+                              setPatientForm({ ...patientForm, phone: e.target.value })
+                            }
+                            placeholder="เช่น 081-234-5678"
+                          />
+                        </div>
+                        <div className="field">
+                          <label>วันเดือนปีเกิด</label>
+                          <input
+                            className="input"
+                            type="date"
+                            value={patientForm.date_of_birth}
+                            onChange={(e) =>
+                              setPatientForm({ ...patientForm, date_of_birth: e.target.value })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="field-row">
+                        <div className="field">
+                          <label>ประวัติแพ้ยา (คั่นด้วยจุลภาค)</label>
+                          <input
+                            className="input"
+                            value={patientForm.allergies}
+                            onChange={(e) =>
+                              setPatientForm({ ...patientForm, allergies: e.target.value })
+                            }
+                            placeholder="เช่น Penicillin, Aspirin"
+                          />
+                        </div>
+                        <div className="field">
+                          <label>โรคประจำตัว (คั่นด้วยจุลภาค)</label>
+                          <input
+                            className="input"
+                            value={patientForm.chronic_conditions}
+                            onChange={(e) =>
+                              setPatientForm({
+                                ...patientForm,
+                                chronic_conditions: e.target.value,
+                              })
+                            }
+                            placeholder="เช่น เบาหวาน, ความดันโลหิตสูง"
+                          />
+                        </div>
+                      </div>
+
+                      <button className="btn btn-primary" style={{ marginTop: 4 }}>
+                        <UserPlus size={15} /> บันทึกข้อมูลผู้ป่วย
+                      </button>
+                    </form>
+                  </div>
+
+                  <div className="sheet">
+                    <div className="sheet-head">
+                      <h3>รายชื่อผู้ป่วยที่ลงทะเบียนในระบบ ({patients.length} ราย)</h3>
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>HN / ชื่อผู้ป่วย</th>
+                            <th>สิทธิ์ / เบอร์โทร</th>
+                            <th>ประวัติแพ้ยา / โรคประจำตัว</th>
+                            <th>จัดการ</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {patients.map((pt) => (
+                            <tr key={pt.patient_hn}>
+                              <td>
+                                <strong>{pt.patient_name}</strong>
+                                <div className="mono" style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
+                                  {pt.patient_hn}
+                                  {pt.date_of_birth ? ` • เกิด ${pt.date_of_birth}` : ""}
+                                </div>
+                              </td>
+                              <td>
+                                <span className="badge b-neutral">{pt.coverage_scheme}</span>
+                                {pt.phone && (
+                                  <div className="mono" style={{ fontSize: "0.8rem", marginTop: 2 }}>
+                                    {pt.phone}
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                {pt.allergies.map((a) => (
+                                  <span key={a} className="badge b-danger" style={{ marginRight: 4 }}>
+                                    แพ้: {a}
+                                  </span>
+                                ))}
+                                {pt.chronic_conditions.map((c) => (
+                                  <span key={c} className="badge b-warn" style={{ marginRight: 4 }}>
+                                    {c}
+                                  </span>
+                                ))}
+                                {pt.allergies.length === 0 && pt.chronic_conditions.length === 0 && (
+                                  <span style={{ color: "var(--muted)", fontSize: "0.84rem" }}>-</span>
+                                )}
+                              </td>
+                              <td>
+                                <div style={{ display: "flex", gap: 6 }}>
+                                  {!pt.patient_hn.includes("***") && (
+                                    <button
+                                      className="btn btn-outline btn-sm"
+                                      onClick={() =>
+                                        setPatientForm({
+                                          patient_hn: pt.patient_hn,
+                                          patient_name: pt.patient_name,
+                                          phone: pt.phone,
+                                          date_of_birth: pt.date_of_birth,
+                                          coverage_scheme: pt.coverage_scheme,
+                                          allergies: pt.allergies.join(", "),
+                                          chronic_conditions: pt.chronic_conditions.join(", "),
+                                        })
+                                      }
+                                    >
+                                      แก้ไข
+                                    </button>
+                                  )}
+                                  {user.role === "admin" && pt.total_prescriptions === 0 && (
+                                    <button
+                                      className="btn btn-danger btn-sm"
+                                      onClick={() => void handleDeletePatient(pt.patient_hn)}
+                                    >
+                                      <Trash2 size={13} /> ลบ
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {user.role === "admin" ? (
+                    <div className="sheet" style={{ marginBottom: 16 }}>
+                      <div className="sheet-head">
+                        <h3>ลงทะเบียนบุคลากรใหม่ (แพทย์ / เภสัชกร / พยาบาล / คลังยา)</h3>
+                      </div>
+                      <form onSubmit={(e) => void handleCreateStaff(e)}>
+                        <div className="field-row">
+                          <div className="field">
+                            <label>ชื่อผู้ใช้งาน (Username)</label>
+                            <input
+                              className="input"
+                              value={staffForm.username}
+                              onChange={(e) =>
+                                setStaffForm({ ...staffForm, username: e.target.value })
+                              }
+                              placeholder="เช่น doctor2"
+                              required
+                            />
+                          </div>
+                          <div className="field">
+                            <label>รหัสผ่านเริ่มต้น (อย่างน้อย 6 ตัวอักษร)</label>
+                            <input
+                              className="input"
+                              type="password"
+                              value={staffForm.password}
+                              onChange={(e) =>
+                                setStaffForm({ ...staffForm, password: e.target.value })
+                              }
+                              placeholder="••••••"
+                              required
+                            />
+                          </div>
+                          <div className="field">
+                            <label>บทบาท (RBAC Role)</label>
+                            <select
+                              className="select"
+                              value={staffForm.role}
+                              onChange={(e) =>
+                                setStaffForm({ ...staffForm, role: e.target.value as UserRole })
+                              }
+                            >
+                              <option value="doctor">แพทย์ (Doctor)</option>
+                              <option value="pharmacist">เภสัชกร (Pharmacist)</option>
+                              <option value="nurse">พยาบาล (Nurse)</option>
+                              <option value="storekeeper">เจ้าหน้าที่คลังยา (Storekeeper)</option>
+                              <option value="admin">ผู้ดูแลระบบ (Admin)</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div className="field-row">
+                          <div className="field">
+                            <label>ชื่อ-นามสกุลบุคลากร</label>
+                            <input
+                              className="input"
+                              value={staffForm.full_name}
+                              onChange={(e) =>
+                                setStaffForm({ ...staffForm, full_name: e.target.value })
+                              }
+                              placeholder="เช่น นพ.ภาคิน ใจเย็น"
+                              required
+                            />
+                          </div>
+                          <div className="field">
+                            <label>แผนก / หน่วยงาน</label>
+                            <input
+                              className="input"
+                              value={staffForm.department}
+                              onChange={(e) =>
+                                setStaffForm({ ...staffForm, department: e.target.value })
+                              }
+                              placeholder="เช่น อายุรกรรม, ห้องยา OPD"
+                              required
+                            />
+                          </div>
+                        </div>
+                        <button className="btn btn-primary" style={{ marginTop: 4 }}>
+                          <UserPlus size={15} /> ลงทะเบียนบุคลากร
+                        </button>
+                      </form>
+                    </div>
+                  ) : (
+                    <div className="sheet" style={{ marginBottom: 16 }}>
+                      <div className="empty-state">
+                        การเพิ่มหรือลบบัญชีบุคลากรสงวนสิทธิ์เฉพาะผู้ดูแลระบบ (Admin) เพื่อความปลอดภัยตามมาตรฐาน RBAC
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="sheet">
+                    <div className="sheet-head">
+                      <h3>รายชื่อบุคลากรในระบบ ({staffUsers.length} บัญชี)</h3>
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>ชื่อผู้ใช้</th>
+                            <th>ชื่อ-นามสกุล</th>
+                            <th>บทบาท (Role)</th>
+                            <th>แผนก</th>
+                            {user.role === "admin" && <th>จัดการ</th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {staffUsers.map((u) => (
+                            <tr key={u.id}>
+                              <td className="mono">{u.username}</td>
+                              <td><strong>{u.full_name}</strong></td>
+                              <td>
+                                <span className="badge b-ok">{u.role}</span>
+                              </td>
+                              <td>{u.department}</td>
+                              {user.role === "admin" && (
+                                <td>
+                                  {u.id !== user.id ? (
+                                    <button
+                                      className="btn btn-danger btn-sm"
+                                      onClick={() => void handleDeleteStaff(u)}
+                                    >
+                                      <Trash2 size={13} /> ลบ
+                                    </button>
+                                  ) : (
+                                    <span style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
+                                      บัญชีปัจจุบัน
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
 

@@ -11,8 +11,8 @@ use crate::{
     error::{AppError, AppResult},
     models::{
         AuditLogEntry, BarcodeLookupResult, ComplianceReport, ControlledDispenseRecord,
-        ControlledSchedule, CreateDrugRequest, CreatePrescriptionRequest, CreateTransferRequest,
-        DashboardSummary, DrugLot, DrugMaster, LotStatus, NearExpiryLotView, PackageTier, PatientDispenseRecord, PatientRegistryEntry,
+        ControlledSchedule, CreateDrugRequest, CreatePrescriptionRequest, CreateTransferRequest, CreateUserRequest,
+        DashboardSummary, DrugLot, DrugMaster, LotStatus, NearExpiryLotView, PackageTier, PatientDispenseRecord, PatientPortalMedItem, PatientPortalView, PatientRegistryEntry, UpsertPatientRequest,
         Prescription, PrescriptionItem, RecallLotDetail, RecallPatientExposure, RecallReport,
         ReceiveLotRequest, ReorderSuggestion, RxStatus, SafetyAlert, TransferStatus, WardTransfer,
     },
@@ -156,6 +156,17 @@ impl PharmacyDb {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS patients (
+                patient_hn TEXT PRIMARY KEY,
+                patient_name TEXT NOT NULL,
+                phone TEXT NOT NULL DEFAULT '',
+                date_of_birth TEXT NOT NULL DEFAULT '',
+                coverage_scheme TEXT NOT NULL DEFAULT 'UC',
+                allergies_json TEXT NOT NULL DEFAULT '[]',
+                chronic_conditions_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS audit_logs (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE,
@@ -324,9 +335,64 @@ impl PharmacyDb {
     }
 
     pub fn list_patient_registry(&self) -> AppResult<Vec<PatientRegistryEntry>> {
-        let prescriptions = self.list_prescriptions()?;
         let mut by_hn: std::collections::BTreeMap<String, PatientRegistryEntry> =
             std::collections::BTreeMap::new();
+
+        // 1. Load explicitly registered patients from `patients` table (decrypting PHI)
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT patient_hn, patient_name, phone, date_of_birth, coverage_scheme,
+                        allergies_json, chronic_conditions_json, updated_at
+                 FROM patients",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?;
+            for row in rows {
+                let (hn, enc_name, enc_phone, dob, scheme, enc_allergy, cond_json, updated_str) =
+                    row?;
+                let name = self.phi_cipher.decrypt(&enc_name);
+                let phone = self.phi_cipher.decrypt(&enc_phone);
+                let allergies: Vec<String> =
+                    serde_json::from_str(&self.phi_cipher.decrypt(&enc_allergy)).unwrap_or_default();
+                let chronic_conditions: Vec<String> =
+                    serde_json::from_str(&cond_json).unwrap_or_default();
+                let updated_at = DateTime::parse_from_rfc3339(&updated_str)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                by_hn.insert(
+                    hn.clone(),
+                    PatientRegistryEntry {
+                        patient_hn: hn,
+                        patient_name: name,
+                        phone,
+                        date_of_birth: dob,
+                        coverage_scheme: scheme,
+                        last_visit_type: "OPD".into(),
+                        last_ward_code: None,
+                        chronic_conditions,
+                        allergies,
+                        total_prescriptions: 0,
+                        total_units_dispensed: 0,
+                        has_controlled_or_had: false,
+                        last_visit_at: updated_at,
+                        dispense_history: Vec::new(),
+                    },
+                );
+            }
+        }
+
+        // 2. Merge prescriptions & dispense history
+        let prescriptions = self.list_prescriptions()?;
 
         for rx in prescriptions {
             let entry = by_hn
@@ -337,6 +403,9 @@ impl PharmacyDb {
                     coverage_scheme: rx.coverage_scheme.clone(),
                     last_visit_type: rx.visit_type.clone(),
                     last_ward_code: rx.ward_code.clone(),
+                    phone: String::new(),
+                    date_of_birth: String::new(),
+                    chronic_conditions: Vec::new(),
                     allergies: Vec::new(),
                     total_prescriptions: 0,
                     total_units_dispensed: 0,
@@ -397,6 +466,300 @@ impl PharmacyDb {
         }
         list.sort_by_key(|a| std::cmp::Reverse(a.last_visit_at));
         Ok(list)
+    }
+
+    pub fn upsert_patient(
+        &self,
+        req: UpsertPatientRequest,
+        actor: &str,
+    ) -> AppResult<PatientRegistryEntry> {
+        let hn = req.patient_hn.trim().to_uppercase();
+        let name = req.patient_name.trim().to_string();
+        if hn.is_empty() || name.is_empty() {
+            return Err(AppError::BadRequest(
+                "กรุณาระบุเลข HN และชื่อ-นามสกุลผู้ป่วย".into(),
+            ));
+        }
+        let now = Utc::now();
+        let enc_name = self.phi_cipher.encrypt(&name)?;
+        let enc_phone = self.phi_cipher.encrypt(req.phone.trim())?;
+        let clean_allergies: Vec<String> = req
+            .allergies
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let clean_conditions: Vec<String> = req
+            .chronic_conditions
+            .into_iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        let enc_allergies = self
+            .phi_cipher
+            .encrypt(&serde_json::to_string(&clean_allergies).unwrap_or_else(|_| "[]".into()))?;
+        let cond_json = serde_json::to_string(&clean_conditions).unwrap_or_else(|_| "[]".into());
+
+        let existed: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM patients WHERE patient_hn = ?1)",
+                params![hn],
+                |r| r.get(0),
+            )?;
+
+        self.conn.execute(
+            "INSERT INTO patients (
+                patient_hn, patient_name, phone, date_of_birth, coverage_scheme,
+                allergies_json, chronic_conditions_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+             ON CONFLICT(patient_hn) DO UPDATE SET
+                patient_name = excluded.patient_name,
+                phone = excluded.phone,
+                date_of_birth = excluded.date_of_birth,
+                coverage_scheme = excluded.coverage_scheme,
+                allergies_json = excluded.allergies_json,
+                chronic_conditions_json = excluded.chronic_conditions_json,
+                updated_at = excluded.updated_at",
+            params![
+                hn,
+                enc_name,
+                enc_phone,
+                req.date_of_birth.trim(),
+                req.coverage_scheme.trim(),
+                enc_allergies,
+                cond_json,
+                now.to_rfc3339()
+            ],
+        )?;
+
+        self.append_audit(
+            actor,
+            None,
+            if existed {
+                "PATIENT_UPDATED"
+            } else {
+                "PATIENT_REGISTERED"
+            },
+            "patient",
+            &hn,
+            &format!(
+                "{} patient profile {} (scheme {}) with AES-256-GCM PHI encryption",
+                if existed { "Updated" } else { "Registered" },
+                hn,
+                req.coverage_scheme.trim()
+            ),
+        )?;
+
+        self.list_patient_registry()?
+            .into_iter()
+            .find(|p| p.patient_hn == hn)
+            .ok_or_else(|| AppError::NotFound(format!("patient {hn} not found")))
+    }
+
+    pub fn delete_patient(&self, patient_hn: &str, actor: &str) -> AppResult<()> {
+        let hn = patient_hn.trim().to_uppercase();
+        let rx_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM prescriptions WHERE patient_hn = ?1",
+            params![hn],
+            |r| r.get(0),
+        )?;
+        if rx_count > 0 {
+            return Err(AppError::BadRequest(format!(
+                "ไม่สามารถลบผู้ป่วย {hn} ได้ เนื่องจากมีประวัติใบสั่งยา {rx_count} รายการในระบบ (สงวนไว้ตามกฎหมายและ Audit Trail)"
+            )));
+        }
+        let changed = self.conn.execute(
+            "DELETE FROM patients WHERE patient_hn = ?1",
+            params![hn],
+        )?;
+        if changed == 0 {
+            return Err(AppError::NotFound(format!("ไม่พบข้อมูลผู้ป่วย {hn}")));
+        }
+        self.append_audit(
+            actor,
+            None,
+            "PATIENT_DELETED",
+            "patient",
+            &hn,
+            &format!("Deleted registered patient profile {hn} (0 prescriptions)"),
+        )?;
+        Ok(())
+    }
+
+    pub fn list_users(&self) -> AppResult<Vec<AuthUser>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, username, full_name, role, department FROM users ORDER BY username ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let role_str: String = r.get(3)?;
+            Ok(AuthUser {
+                id: r.get(0)?,
+                username: r.get(1)?,
+                full_name: r.get(2)?,
+                role: serde_json::from_str(&format!("\"{role_str}\""))
+                    .unwrap_or(UserRole::Pharmacist),
+                department: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_user(&self, req: CreateUserRequest, actor: &str) -> AppResult<AuthUser> {
+        let username = req.username.trim().to_lowercase();
+        let full_name = req.full_name.trim().to_string();
+        let department = req.department.trim().to_string();
+        if username.len() < 3 || req.password.len() < 6 || full_name.is_empty() {
+            return Err(AppError::BadRequest(
+                "ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร รหัสผ่านอย่างน้อย 6 ตัวอักษร และต้องระบุชื่อ-นามสกุล".into(),
+            ));
+        }
+
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(username) = ?1)",
+            params![username],
+            |r| r.get(0),
+        )?;
+        if exists {
+            return Err(AppError::BadRequest(format!(
+                "ชื่อผู้ใช้งาน '{username}' มีอยู่ในระบบแล้ว"
+            )));
+        }
+
+        let id = Uuid::new_v4();
+        let role_str = serde_json::to_string(&req.role).unwrap_or_else(|_| "pharmacist".into())
+            .trim_matches('"')
+            .to_string();
+        let pw_hash = hash_password(&username, &req.password);
+
+        self.conn.execute(
+            "INSERT INTO users (id, username, password_hash, full_name, role, department, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id.to_string(), username, pw_hash, full_name, role_str, department, Utc::now().to_rfc3339()],
+        )?;
+
+        self.append_audit(
+            actor,
+            None,
+            "USER_REGISTERED",
+            "user",
+            &username,
+            &format!("Registered staff account {username} ({role_str}) in {department}"),
+        )?;
+
+        Ok(AuthUser {
+            id: id.to_string(),
+            username,
+            full_name,
+            role: req.role,
+            department,
+        })
+    }
+
+    pub fn delete_user(&self, user_id: &str, current_user_id: &str, actor: &str) -> AppResult<()> {
+        if user_id == current_user_id {
+            return Err(AppError::BadRequest(
+                "ไม่สามารถลบบัญชีที่กำลังใช้งานอยู่ได้".into(),
+            ));
+        }
+        let changed = self.conn.execute(
+            "DELETE FROM users WHERE id = ?1",
+            params![user_id],
+        )?;
+        if changed == 0 {
+            return Err(AppError::NotFound("ไม่พบบัญชีบุคลากรที่ต้องการลบ".into()));
+        }
+        self.append_audit(
+            actor,
+            None,
+            "USER_DELETED",
+            "user",
+            user_id,
+            "Deleted staff account from RBAC directory",
+        )?;
+        Ok(())
+    }
+
+    pub fn patient_portal_lookup(
+        &self,
+        patient_hn: &str,
+        patient_name: &str,
+    ) -> AppResult<PatientPortalView> {
+        let hn_q = patient_hn.trim();
+        let name_q = patient_name.trim();
+        if hn_q.is_empty() || name_q.is_empty() {
+            return Err(AppError::BadRequest(
+                "กรุณาระบุทั้งเลข HN และชื่อผู้ป่วยเพื่อยืนยันตัวตน".into(),
+            ));
+        }
+
+        let registry = self.list_patient_registry()?;
+        let pt = registry
+            .into_iter()
+            .find(|p| p.patient_hn.eq_ignore_ascii_case(hn_q))
+            .ok_or_else(|| {
+                AppError::Unauthorized("ไม่พบข้อมูลผู้ป่วย หรือชื่อ-HN ไม่ตรงกัน".into())
+            })?;
+
+        if !pt
+            .patient_name
+            .to_lowercase()
+            .contains(&name_q.to_lowercase())
+        {
+            return Err(AppError::Unauthorized(
+                "ไม่พบข้อมูลผู้ป่วย หรือชื่อ-HN ไม่ตรงกัน".into(),
+            ));
+        }
+
+        let drugs = self.list_drugs()?;
+        let mut active_prescriptions = Vec::new();
+        let mut completed_prescriptions = Vec::new();
+
+        for h in pt.dispense_history {
+            let matched_drug = drugs
+                .iter()
+                .find(|d| d.generic_name.eq_ignore_ascii_case(&h.generic_name));
+            let med = PatientPortalMedItem {
+                rx_no: h.rx_no,
+                created_at: h.created_at,
+                status: h.status.clone(),
+                drug_name: h.drug_name,
+                generic_name: h.generic_name,
+                quantity: h.quantity,
+                dosage_instruction: h.dosage_instruction,
+                lot_number: h.lot_number,
+                is_cold_chain: matched_drug.map(|d| d.is_cold_chain).unwrap_or(false),
+                is_had: matched_drug.map(|d| d.is_had).unwrap_or(false),
+                requires_dual_signoff: h.requires_dual_signoff,
+            };
+            if matches!(h.status, RxStatus::Dispensed | RxStatus::Administered) {
+                completed_prescriptions.push(med);
+            } else {
+                active_prescriptions.push(med);
+            }
+        }
+
+        let _ = self.append_audit(
+            &pt.patient_hn,
+            None,
+            "PATIENT_PORTAL_LOOKUP",
+            "patient",
+            &pt.patient_hn,
+            "Patient accessed personal medication schedule via Patient Portal",
+        );
+
+        Ok(PatientPortalView {
+            patient_hn: pt.patient_hn,
+            patient_name: pt.patient_name,
+            coverage_scheme: pt.coverage_scheme,
+            allergies: pt.allergies,
+            active_prescriptions,
+            completed_prescriptions,
+        })
     }
 
     pub fn list_audit_logs(&self) -> AppResult<(bool, Vec<AuditLogEntry>)> {
@@ -1797,6 +2160,69 @@ mod tests {
         assert!(somchai.total_prescriptions >= 2);
         assert!(somchai.allergies.iter().any(|a| a.eq_ignore_ascii_case("Sulfa")));
         assert!(somchai.dispense_history.len() >= 2);
+    }
+
+    #[test]
+    fn patient_portal_lookup_verifies_hn_and_name() {
+        let db = PharmacyDb::open_in_memory().unwrap();
+        let ok = db.patient_portal_lookup("HN6901042", "สมชาย").unwrap();
+        assert_eq!(ok.patient_hn, "HN6901042");
+        assert!(!ok.active_prescriptions.is_empty() || !ok.completed_prescriptions.is_empty());
+
+        // Wrong name must be rejected
+        assert!(db.patient_portal_lookup("HN6901042", "ชื่อผิด").is_err());
+    }
+
+    #[test]
+    fn register_patient_and_staff_user_works_and_encrypts_phi() {
+        let db = PharmacyDb::open_in_memory().unwrap();
+        let pt = db
+            .upsert_patient(
+                UpsertPatientRequest {
+                    patient_hn: "HN6908888".into(),
+                    patient_name: "นางสาวพิมพ์ชนก สดใส".into(),
+                    phone: "081-234-5678".into(),
+                    date_of_birth: "1995-04-12".into(),
+                    coverage_scheme: "SSS".into(),
+                    allergies: vec!["Aspirin".into()],
+                    chronic_conditions: vec!["Asthma".into()],
+                },
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(pt.patient_hn, "HN6908888");
+        assert_eq!(pt.allergies, vec!["Aspirin"]);
+
+        // Raw SQLite must be encrypted
+        let raw_phone: String = db
+            .conn
+            .query_row(
+                "SELECT phone FROM patients WHERE patient_hn = 'HN6908888'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(raw_phone.starts_with("enc:v1:"));
+        assert!(!raw_phone.contains("081"));
+
+        // Register new doctor account & authenticate
+        let doc = db
+            .create_user(
+                CreateUserRequest {
+                    username: "doctor2".into(),
+                    password: "doc2password".into(),
+                    full_name: "นพ.ภาคิน ใจเย็น".into(),
+                    role: UserRole::Doctor,
+                    department: "อายุรกรรม".into(),
+                },
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(doc.username, "doctor2");
+        assert!(db.authenticate("doctor2", "doc2password").is_ok());
+
+        // Delete newly registered patient with 0 prescriptions succeeds
+        db.delete_patient("HN6908888", "admin").unwrap();
     }
 
     #[test]

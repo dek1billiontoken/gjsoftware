@@ -482,10 +482,64 @@ pub struct PatientRegistryEntry {
     pub coverage_scheme: String,
     pub last_visit_type: String,
     pub last_ward_code: Option<String>,
+    pub phone: String,
+    pub date_of_birth: String,
+    pub chronic_conditions: Vec<String>,
     pub allergies: Vec<String>,
     pub total_prescriptions: usize,
     pub total_units_dispensed: u32,
     pub has_controlled_or_had: bool,
     pub last_visit_at: DateTime<Utc>,
     pub dispense_history: Vec<PatientDispenseRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PatientPortalLookupRequest {
+    pub patient_hn: String,
+    pub patient_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatientPortalMedItem {
+    pub rx_no: String,
+    pub created_at: DateTime<Utc>,
+    pub status: RxStatus,
+    pub drug_name: String,
+    pub generic_name: String,
+    pub quantity: u32,
+    pub dosage_instruction: String,
+    pub lot_number: Option<String>,
+    pub is_cold_chain: bool,
+    pub is_had: bool,
+    pub requires_dual_signoff: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatientPortalView {
+    pub patient_hn: String,
+    pub patient_name: String,
+    pub coverage_scheme: String,
+    pub allergies: Vec<String>,
+    pub active_prescriptions: Vec<PatientPortalMedItem>,
+    pub completed_prescriptions: Vec<PatientPortalMedItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertPatientRequest {
+    pub patient_hn: String,
+    pub patient_name: String,
+    pub phone: String,
+    pub date_of_birth: String,
+    pub coverage_scheme: String,
+    pub allergies: Vec<String>,
+    pub chronic_conditions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub password: String,
+    pub full_name: String,
+    pub role: crate::auth::UserRole,
+    pub department: String,
 }

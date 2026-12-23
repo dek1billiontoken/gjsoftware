@@ -260,10 +260,36 @@ export interface PatientRegistryEntry {
   coverage_scheme: string;
   last_visit_type: string;
   last_ward_code: string | null;
+  phone: string;
+  date_of_birth: string;
+  chronic_conditions: string[];
   allergies: string[];
   total_prescriptions: number;
   total_units_dispensed: number;
   has_controlled_or_had: boolean;
   last_visit_at: string;
   dispense_history: PatientDispenseRecord[];
+}
+
+export interface PatientPortalMedItem {
+  rx_no: string;
+  created_at: string;
+  status: RxStatus;
+  drug_name: string;
+  generic_name: string;
+  quantity: number;
+  dosage_instruction: string;
+  lot_number: string | null;
+  is_cold_chain: boolean;
+  is_had: boolean;
+  requires_dual_signoff: boolean;
+}
+
+export interface PatientPortalView {
+  patient_hn: string;
+  patient_name: string;
+  coverage_scheme: string;
+  allergies: string[];
+  active_prescriptions: PatientPortalMedItem[];
+  completed_prescriptions: PatientPortalMedItem[];
 }
