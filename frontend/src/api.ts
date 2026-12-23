@@ -11,9 +11,11 @@ import type {
   ExportAuditResponse,
   LoginResponse,
   PackageTier,
+  PatientPortalView,
   PatientRegistryEntry,
   Prescription,
   RecallReport,
+  UserRole,
   WardTransfer,
 } from "./types";
 
@@ -129,6 +131,44 @@ export const api = {
     }),
   prescriptions: () => request<Prescription[]>("/prescriptions"),
   patients: () => request<PatientRegistryEntry[]>("/patients"),
+  upsertPatient: (payload: {
+    patient_hn: string;
+    patient_name: string;
+    phone: string;
+    date_of_birth: string;
+    coverage_scheme: string;
+    allergies: string[];
+    chronic_conditions: string[];
+  }) =>
+    request<PatientRegistryEntry>("/patients", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deletePatient: (hn: string) =>
+    request<{ deleted: boolean }>(`/patients/${encodeURIComponent(hn)}`, {
+      method: "DELETE",
+    }),
+  users: () => request<AuthUser[]>("/users"),
+  createUser: (payload: {
+    username: string;
+    password: string;
+    full_name: string;
+    role: UserRole;
+    department: string;
+  }) =>
+    request<AuthUser>("/users", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteUser: (id: string) =>
+    request<{ deleted: boolean }>(`/users/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  patientPortalLookup: (patient_hn: string, patient_name: string) =>
+    request<PatientPortalView>("/patient-portal/lookup", {
+      method: "POST",
+      body: JSON.stringify({ patient_hn, patient_name }),
+    }),
   createPrescription: (payload: {
     patient_hn: string;
     patient_name: string;

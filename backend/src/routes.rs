@@ -17,8 +17,8 @@ use crate::{
     error::{AppError, AppResult},
     models::{
         AdvanceActionRequest, BarcodeLookupResult, ComplianceReport, CreateDrugRequest,
-        CreatePrescriptionRequest, CreateTransferRequest, DashboardSummary, DrugLot, DrugMaster,
-        LoginRequest, LoginResponse, PackageTier, PatientRegistryEntry, Prescription, QuarantineRequest, RecallReport,
+        CreatePrescriptionRequest, CreateTransferRequest, CreateUserRequest, DashboardSummary, DrugLot, DrugMaster,
+        LoginRequest, LoginResponse, PackageTier, PatientPortalLookupRequest, PatientPortalView, PatientRegistryEntry, Prescription, UpsertPatientRequest, QuarantineRequest, RecallReport,
         ReceiveLotRequest, WardTransfer,
     },
 };
@@ -393,6 +393,42 @@ pub async fn advance_prescription(
     )?))
 }
 
+pub async fn patient_portal_lookup(
+    State(state): State<AppState>,
+    Json(req): Json<PatientPortalLookupRequest>,
+) -> AppResult<Json<PatientPortalView>> {
+    let key = format!("portal:{}", req.patient_hn.trim().to_lowercase());
+    {
+        let mut dlp = lock_dlp(&state)?;
+        dlp.check_login_allowed(&key)?;
+    }
+    let res = {
+        let db = lock_db(&state)?;
+        db.patient_portal_lookup(&req.patient_hn, &req.patient_name)
+    };
+    match res {
+        Ok(view) => {
+            lock_dlp(&state)?.clear_failed_login(&key);
+            Ok(Json(view))
+        }
+        Err(err) => {
+            let locked = lock_dlp(&state)?.record_failed_login(&key);
+            if locked {
+                let db = lock_db(&state)?;
+                let _ = db.append_audit(
+                    &key,
+                    None,
+                    "DLP_PORTAL_LOCKOUT",
+                    "patient_portal",
+                    &req.patient_hn,
+                    "Patient Portal lookup locked for 5 minutes after 5 failed attempts",
+                );
+            }
+            Err(err)
+        }
+    }
+}
+
 pub async fn list_patients(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -404,12 +440,79 @@ pub async fn list_patients(
         for pt in &mut registry {
             pt.patient_name = mask_patient_name(&pt.patient_name);
             pt.patient_hn = mask_hn(&pt.patient_hn);
+            if !pt.phone.is_empty() {
+                pt.phone = "***-***-****".into();
+            }
             if !pt.allergies.is_empty() {
                 pt.allergies = vec!["[MASKED BY PDPA]".into()];
             }
         }
     }
     Ok(Json(registry))
+}
+
+pub async fn upsert_patient(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<UpsertPatientRequest>,
+) -> AppResult<Json<PatientRegistryEntry>> {
+    let user = extract_user(&headers, &state)?;
+    require_roles(
+        &user,
+        &[
+            UserRole::Admin,
+            UserRole::Doctor,
+            UserRole::Pharmacist,
+            UserRole::Nurse,
+        ],
+    )?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.upsert_patient(req, &user.full_name)?))
+}
+
+pub async fn delete_patient(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(hn): Path<String>,
+) -> AppResult<Json<Value>> {
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin])?;
+    let db = lock_db(&state)?;
+    db.delete_patient(&hn, &user.full_name)?;
+    Ok(Json(json!({ "deleted": true, "patient_hn": hn })))
+}
+
+pub async fn list_users(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<AuthUser>>> {
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin, UserRole::Pharmacist])?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.list_users()?))
+}
+
+pub async fn create_user(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<CreateUserRequest>,
+) -> AppResult<Json<AuthUser>> {
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin])?;
+    let db = lock_db(&state)?;
+    Ok(Json(db.create_user(req, &user.full_name)?))
+}
+
+pub async fn delete_user(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let user = extract_user(&headers, &state)?;
+    require_roles(&user, &[UserRole::Admin])?;
+    let db = lock_db(&state)?;
+    db.delete_user(&id, &user.id, &user.full_name)?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 pub async fn compliance_report(
