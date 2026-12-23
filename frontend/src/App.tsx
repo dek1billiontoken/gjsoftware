@@ -845,18 +845,6 @@ export default function App() {
               ตรวจสอบย้อนกลับได้ทุก Lot และคุ้มครองข้อมูลผู้ป่วยตามกฎหมาย PDPA
             </p>
 
-            <figure className="login-photo-frame">
-              <img
-                src="/images/pharmacy-hero.jpg"
-                alt="ห้องยาคลินิกมาตรฐาน GJSoftware"
-                loading="eager"
-              />
-              <figcaption>
-                <span>Clinical Dispensing &amp; Cold-Chain Standard</span>
-                <span className="mono">FEFO • BCMA • PDPA</span>
-              </figcaption>
-            </figure>
-
             <div className="login-specs">
               <div className="login-spec-row">
                 <span className="login-spec-num">01</span>
