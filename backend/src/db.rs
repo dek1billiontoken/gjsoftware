@@ -560,8 +560,10 @@ impl PharmacyDb {
             ));
         }
         let now = Utc::now();
+        let now_str = now.to_rfc3339();
         let enc_name = self.phi_cipher.encrypt(&name)?;
         let enc_phone = self.phi_cipher.encrypt(req.phone.trim())?;
+        let enc_address = self.phi_cipher.encrypt(req.address.trim())?;
         let clean_allergies: Vec<String> = req
             .allergies
             .into_iter()
@@ -578,6 +580,29 @@ impl PharmacyDb {
             .phi_cipher
             .encrypt(&serde_json::to_string(&clean_allergies).unwrap_or_else(|_| "[]".into()))?;
         let cond_json = serde_json::to_string(&clean_conditions).unwrap_or_else(|_| "[]".into());
+        let (lat, lng, loc_at) = if req.location_consent {
+            (
+                req.latitude,
+                req.longitude,
+                if req.latitude.is_some() && req.longitude.is_some() {
+                    Some(now_str.clone())
+                } else {
+                    None
+                },
+            )
+        } else {
+            (None, None, None)
+        };
+        let pdpa_at = if req.pdpa_consent {
+            Some(now_str.clone())
+        } else {
+            None
+        };
+        let pdpa_ver = if req.pdpa_consent {
+            "PDPA-2562-v1.0"
+        } else {
+            ""
+        };
 
         let existed: bool = self
             .conn
@@ -590,8 +615,10 @@ impl PharmacyDb {
         self.conn.execute(
             "INSERT INTO patients (
                 patient_hn, patient_name, phone, date_of_birth, coverage_scheme,
-                allergies_json, chronic_conditions_json, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
+                allergies_json, chronic_conditions_json, address, latitude, longitude,
+                pdpa_consent, pdpa_consent_version, pdpa_consent_at,
+                location_consent, location_updated_at, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)
              ON CONFLICT(patient_hn) DO UPDATE SET
                 patient_name = excluded.patient_name,
                 phone = excluded.phone,
@@ -599,6 +626,14 @@ impl PharmacyDb {
                 coverage_scheme = excluded.coverage_scheme,
                 allergies_json = excluded.allergies_json,
                 chronic_conditions_json = excluded.chronic_conditions_json,
+                address = excluded.address,
+                latitude = excluded.latitude,
+                longitude = excluded.longitude,
+                pdpa_consent = excluded.pdpa_consent,
+                pdpa_consent_version = CASE WHEN excluded.pdpa_consent = 1 THEN excluded.pdpa_consent_version ELSE patients.pdpa_consent_version END,
+                pdpa_consent_at = COALESCE(patients.pdpa_consent_at, excluded.pdpa_consent_at),
+                location_consent = excluded.location_consent,
+                location_updated_at = excluded.location_updated_at,
                 updated_at = excluded.updated_at",
             params![
                 hn,
@@ -608,7 +643,15 @@ impl PharmacyDb {
                 req.coverage_scheme.trim(),
                 enc_allergies,
                 cond_json,
-                now.to_rfc3339()
+                enc_address,
+                lat,
+                lng,
+                if req.pdpa_consent { 1i64 } else { 0i64 },
+                pdpa_ver,
+                pdpa_at,
+                if req.location_consent { 1i64 } else { 0i64 },
+                loc_at,
+                now_str
             ],
         )?;
 
@@ -2485,6 +2528,11 @@ mod tests {
                     coverage_scheme: "SSS".into(),
                     allergies: vec!["Aspirin".into()],
                     chronic_conditions: vec!["Asthma".into()],
+                    address: "123 ถ.สีลม กรุงเทพฯ".into(),
+                    latitude: Some(13.7285),
+                    longitude: Some(100.5341),
+                    pdpa_consent: true,
+                    location_consent: true,
                 },
                 "admin",
             )

@@ -577,6 +577,16 @@ pub struct UpsertPatientRequest {
     pub coverage_scheme: String,
     pub allergies: Vec<String>,
     pub chronic_conditions: Vec<String>,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub pdpa_consent: bool,
+    #[serde(default)]
+    pub location_consent: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

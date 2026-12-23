@@ -139,6 +139,11 @@ export const api = {
     coverage_scheme: string;
     allergies: string[];
     chronic_conditions: string[];
+    address: string;
+    latitude: number | null;
+    longitude: number | null;
+    pdpa_consent: boolean;
+    location_consent: boolean;
   }) =>
     request<PatientRegistryEntry>("/patients", {
       method: "POST",

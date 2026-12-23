@@ -8,9 +8,11 @@ import {
   FileSpreadsheet,
   HeartPulse,
   LayoutDashboard,
+  LocateFixed,
   Lock,
   LogOut,
   Map as MapIcon,
+  MapPin,
   PackageCheck,
   Pill,
   Plus,
@@ -139,6 +141,11 @@ export default function App() {
     coverage_scheme: "UC",
     allergies: "",
     chronic_conditions: "",
+    address: "",
+    latitude: "",
+    longitude: "",
+    pdpa_consent: true,
+    location_consent: true,
   });
   const [staffForm, setStaffForm] = useState({
     username: "",
@@ -304,9 +311,39 @@ export default function App() {
     if (user) void loadAll();
   }, [user, loadAll]);
 
+  const handleGeocodePatientAddress = async () => {
+    const q = patientForm.address.trim();
+    if (!q) {
+      showToast("err", "กรุณากรอกที่อยู่ก่อนค้นหาพิกัด");
+      return;
+    }
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`
+      );
+      const data = (await res.json()) as Array<{ lat: string; lon: string }>;
+      if (!data.length) {
+        showToast("err", "ไม่พบพิกัดจากที่อยู่นี้ — สามารถกรอกละติจูด/ลองจิจูด หรือปักหมุดตัวอย่างได้");
+        return;
+      }
+      setPatientForm((prev) => ({
+        ...prev,
+        latitude: Number(data[0].lat).toFixed(6),
+        longitude: Number(data[0].lon).toFixed(6),
+        location_consent: true,
+        pdpa_consent: true,
+      }));
+      showToast("ok", "ค้นหาพิกัดจากที่อยู่สำเร็จแล้ว");
+    } catch {
+      showToast("err", "เชื่อมต่อบริการค้นหาพิกัดไม่สำเร็จ");
+    }
+  };
+
   const handleSavePatient = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const latNum = patientForm.latitude.trim() ? Number(patientForm.latitude.trim()) : null;
+      const lngNum = patientForm.longitude.trim() ? Number(patientForm.longitude.trim()) : null;
       const saved = await api.upsertPatient({
         patient_hn: patientForm.patient_hn,
         patient_name: patientForm.patient_name,
@@ -321,6 +358,11 @@ export default function App() {
           .split(",")
           .map((x) => x.trim())
           .filter(Boolean),
+        address: patientForm.address.trim(),
+        latitude: latNum !== null && !Number.isNaN(latNum) ? latNum : null,
+        longitude: lngNum !== null && !Number.isNaN(lngNum) ? lngNum : null,
+        pdpa_consent: patientForm.pdpa_consent,
+        location_consent: patientForm.location_consent,
       });
       showToast("ok", `บันทึกข้อมูลผู้ป่วย ${saved.patient_hn} (${saved.patient_name}) เรียบร้อยแล้ว`);
       setPatientForm({
@@ -331,6 +373,11 @@ export default function App() {
         coverage_scheme: "UC",
         allergies: "",
         chronic_conditions: "",
+        address: "",
+        latitude: "",
+        longitude: "",
+        pdpa_consent: true,
+        location_consent: true,
       });
       await loadAll();
     } catch (err) {
@@ -1921,6 +1968,114 @@ export default function App() {
                         </div>
                       </div>
 
+                      <div className="field">
+                        <label>ที่อยู่ปัจจุบัน / ที่อยู่จัดส่งยา (เข้ารหัส AES-256-GCM • บังคับกรอกเพื่อติดตาม) *</label>
+                        <input
+                          className="input"
+                          value={patientForm.address}
+                          onChange={(e) =>
+                            setPatientForm({ ...patientForm, address: e.target.value })
+                          }
+                          placeholder="เช่น 123 ถ.สีลม แขวงสุริยวงศ์ เขตบางรัก กรุงเทพฯ 10500"
+                          required
+                        />
+                      </div>
+
+                      <div className="gps-capture-box">
+                        <div className="field-row" style={{ marginBottom: 8 }}>
+                          <div className="field" style={{ marginBottom: 0 }}>
+                            <label>พิกัดละติจูด (Latitude)</label>
+                            <input
+                              className="input"
+                              value={patientForm.latitude}
+                              onChange={(e) =>
+                                setPatientForm({ ...patientForm, latitude: e.target.value })
+                              }
+                              placeholder="เช่น 13.765200"
+                            />
+                          </div>
+                          <div className="field" style={{ marginBottom: 0 }}>
+                            <label>พิกัดลองจิจูด (Longitude)</label>
+                            <input
+                              className="input"
+                              value={patientForm.longitude}
+                              onChange={(e) =>
+                                setPatientForm({ ...patientForm, longitude: e.target.value })
+                              }
+                              placeholder="เช่น 100.538200"
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => void handleGeocodePatientAddress()}
+                          >
+                            <Search size={14} /> ค้นหาพิกัดจากที่อยู่
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              if (!navigator.geolocation) {
+                                showToast("err", "เบราว์เซอร์ไม่รองรับ GPS");
+                                return;
+                              }
+                              navigator.geolocation.getCurrentPosition(
+                                (pos) => {
+                                  setPatientForm((prev) => ({
+                                    ...prev,
+                                    latitude: pos.coords.latitude.toFixed(6),
+                                    longitude: pos.coords.longitude.toFixed(6),
+                                    location_consent: true,
+                                    pdpa_consent: true,
+                                  }));
+                                  showToast("ok", "ดึงพิกัด GPS ปัจจุบันสำเร็จ");
+                                },
+                                (err) => showToast("err", `ดึงพิกัดไม่สำเร็จ (${err.message})`)
+                              );
+                            }}
+                          >
+                            <LocateFixed size={14} /> ดึงพิกัด GPS ปัจจุบัน
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              setPatientForm((prev) => ({
+                                ...prev,
+                                latitude: (13.7652 + (Math.random() - 0.5) * 0.018).toFixed(6),
+                                longitude: (100.5382 + (Math.random() - 0.5) * 0.018).toFixed(6),
+                                location_consent: true,
+                                pdpa_consent: true,
+                              }));
+                              showToast("ok", "ปักหมุดพิกัดตัวอย่างเรียบร้อย");
+                            }}
+                          >
+                            <MapPin size={14} /> ปักหมุดพิกัดตัวอย่าง
+                          </button>
+                        </div>
+
+                        <label className="pdpa-check-item">
+                          <input
+                            type="checkbox"
+                            checked={patientForm.location_consent}
+                            onChange={(e) =>
+                              setPatientForm({
+                                ...patientForm,
+                                location_consent: e.target.checked,
+                                pdpa_consent: e.target.checked ? true : patientForm.pdpa_consent,
+                              })
+                            }
+                          />
+                          <span>
+                            ผู้ป่วยยินยอมตาม พ.ร.บ. PDPA และอนุญาตให้แสดงที่อยู่/พิกัดบน <strong>แผนที่ติดตามยา</strong>
+                          </span>
+                        </label>
+                      </div>
+
                       <button className="btn btn-primary" style={{ marginTop: 4 }}>
                         <UserPlus size={15} /> บันทึกข้อมูลผู้ป่วย
                       </button>
@@ -1937,6 +2092,7 @@ export default function App() {
                           <tr>
                             <th>HN / ชื่อผู้ป่วย</th>
                             <th>สิทธิ์ / เบอร์โทร</th>
+                            <th>ที่อยู่ / การติดตามแผนที่</th>
                             <th>ประวัติแพ้ยา / โรคประจำตัว</th>
                             <th>จัดการ</th>
                           </tr>
@@ -1958,6 +2114,31 @@ export default function App() {
                                     {pt.phone}
                                   </div>
                                 )}
+                              </td>
+                              <td>
+                                {pt.address ? (
+                                  <div style={{ fontSize: "0.83rem", maxWidth: 260 }}>
+                                    {pt.address}
+                                  </div>
+                                ) : (
+                                  <span style={{ color: "var(--muted)", fontSize: "0.82rem" }}>
+                                    ยังไม่ได้ระบุที่อยู่
+                                  </span>
+                                )}
+                                <div style={{ marginTop: 4 }}>
+                                  {pt.location_consent && pt.latitude !== null && pt.longitude !== null ? (
+                                    <button
+                                      type="button"
+                                      className="badge b-ok"
+                                      style={{ border: 0, cursor: "pointer" }}
+                                      onClick={() => setTab("map")}
+                                    >
+                                      <MapPin size={11} style={{ verticalAlign: "-1px" }} /> ติดตามบนแผนที่
+                                    </button>
+                                  ) : (
+                                    <span className="badge b-neutral">ยังไม่แชร์พิกัด GPS</span>
+                                  )}
+                                </div>
                               </td>
                               <td>
                                 {pt.allergies.map((a) => (
@@ -1988,6 +2169,11 @@ export default function App() {
                                           coverage_scheme: pt.coverage_scheme,
                                           allergies: pt.allergies.join(", "),
                                           chronic_conditions: pt.chronic_conditions.join(", "),
+                                          address: pt.address || "",
+                                          latitude: pt.latitude !== null ? String(pt.latitude) : "",
+                                          longitude: pt.longitude !== null ? String(pt.longitude) : "",
+                                          pdpa_consent: pt.pdpa_consent,
+                                          location_consent: pt.location_consent,
                                         })
                                       }
                                     >

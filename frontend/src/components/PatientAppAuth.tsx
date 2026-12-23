@@ -239,12 +239,13 @@ export function PatientAppAuth({
           </div>
 
           <div className="field">
-            <label>ที่อยู่ปัจจุบัน / ที่อยู่จัดส่งยา</label>
+            <label>ที่อยู่ปัจจุบัน / ที่อยู่จัดส่งยา *</label>
             <input
               className="input"
               value={regAddress}
               onChange={(e) => setRegAddress(e.target.value)}
               placeholder="บ้านเลขที่ ถนน แขวง/ตำบล เขต/อำเภอ จังหวัด รหัสไปรษณีย์"
+              required
             />
           </div>
 
