@@ -1107,16 +1107,18 @@ export default function App() {
               ค้นหา
             </button>
           </div>
-          <button className="btn btn-outline btn-sm" onClick={() => void loadAll()}>
-            <RefreshCw size={14} /> รีเฟรช
-          </button>
-          <button
-            className="btn btn-outline btn-sm"
-            onClick={() => lockSession("ล็อกหน้าจอเรียบร้อยแล้ว")}
-            title="ล็อกหน้าจอทันทีเพื่อป้องกันข้อมูลผู้ป่วยรั่วไหล (DLP)"
-          >
-            <Lock size={14} /> ล็อกหน้าจอ
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button className="btn btn-outline btn-sm" onClick={() => void loadAll()}>
+              <RefreshCw size={14} /> รีเฟรช
+            </button>
+            <button
+              className="btn btn-outline btn-sm"
+              onClick={() => lockSession("ล็อกหน้าจอเรียบร้อยแล้ว")}
+              title="ล็อกหน้าจอทันทีเพื่อป้องกันข้อมูลผู้ป่วยรั่วไหล (DLP)"
+            >
+              <Lock size={14} /> ล็อกหน้าจอ
+            </button>
+          </div>
         </header>
 
         <main className="content">
