@@ -1,7 +1,21 @@
+export type UserRole = "admin" | "pharmacist" | "doctor" | "nurse" | "storekeeper";
 export type ControlledSchedule = "none" | "narcotic_ys2" | "psychotropic_wj2";
 export type LotStatus = "active" | "quarantined" | "recalled" | "depleted";
 export type TransferStatus = "requested" | "approved" | "picking" | "in_transit" | "received";
 export type RxStatus = "ordered" | "verified" | "packed" | "dispensed" | "administered";
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  full_name: string;
+  role: UserRole;
+  department: string;
+}
+
+export interface LoginResponse {
+  token: string;
+  user: AuthUser;
+}
 
 export interface DrugMaster {
   id: string;
@@ -136,6 +150,7 @@ export interface NearExpiryLotView {
 export interface DashboardSummary {
   total_drugs: number;
   total_stock_units: number;
+  total_inventory_value_thb: number;
   near_expiry_90d: number;
   near_expiry_30d: number;
   low_stock_drugs: number;
@@ -168,4 +183,40 @@ export interface RecallReport {
   }>;
   total_remaining_units: number;
   total_dispensed_units: number;
+}
+
+export interface BarcodeLookupResult {
+  matched_by: string;
+  drug: DrugMaster;
+  matched_lot: DrugLot | null;
+  active_lots: DrugLot[];
+  total_on_hand: number;
+}
+
+export interface ComplianceReport {
+  generated_at: string;
+  total_inventory_value_thb: number;
+  reorder_suggestions: Array<{
+    drug_id: string;
+    code_24: string;
+    drug_name: string;
+    on_hand: number;
+    min_stock: number;
+    max_stock: number;
+    suggested_order_qty: number;
+    estimated_cost_thb: number;
+  }>;
+  controlled_dispense_log: Array<{
+    rx_no: string;
+    patient_hn: string;
+    patient_name: string;
+    drug_name: string;
+    schedule: ControlledSchedule;
+    lot_number: string | null;
+    quantity: number;
+    dispensed_by: string | null;
+    co_signer: string | null;
+    status: RxStatus;
+    updated_at: string;
+  }>;
 }

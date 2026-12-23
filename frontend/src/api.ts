@@ -1,8 +1,13 @@
 import type {
   AuditLogResponse,
+  AuthUser,
+  BarcodeLookupResult,
+  ComplianceReport,
+  ControlledSchedule,
   DashboardSummary,
   DrugLot,
   DrugMaster,
+  LoginResponse,
   PackageTier,
   Prescription,
   RecallReport,
@@ -10,11 +15,33 @@ import type {
 } from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE_URL ?? "/api";
+const TOKEN_KEY = "gjsoftware_jwt";
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const res = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers,
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -24,8 +51,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  login: (username: string, password: string) =>
+    request<LoginResponse>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  me: () => request<AuthUser>("/auth/me"),
   dashboard: () => request<DashboardSummary>("/dashboard"),
   drugs: () => request<DrugMaster[]>("/drugs"),
+  createDrug: (payload: {
+    code_24: string;
+    tmt_code: string;
+    generic_name: string;
+    brand_name: string;
+    dosage_form: string;
+    strength: string;
+    base_unit: string;
+    pack_unit: string;
+    pack_size: number;
+    nlem_category: string;
+    is_had: boolean;
+    is_lasa: boolean;
+    is_cold_chain: boolean;
+    controlled_schedule: ControlledSchedule;
+    min_stock: number;
+    max_stock: number;
+    unit_cost_thb: number;
+    reimbursement_schemes: string[];
+    barcodes: string[];
+  }) =>
+    request<DrugMaster>("/drugs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   lots: () => request<DrugLot[]>("/lots"),
   receiveLot: (payload: {
     drug_id: string;
@@ -36,37 +94,60 @@ export const api = {
     expiry_date: string;
     qty_on_hand: number;
     unit_barcode: string;
-    actor: string;
   }) =>
     request<DrugLot>("/lots", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  scanBarcode: (code: string) =>
+    request<BarcodeLookupResult>(`/scan/${encodeURIComponent(code)}`),
   recallTrace: (lotNumber: string) =>
     request<RecallReport>(`/recall/${encodeURIComponent(lotNumber)}`),
+  quarantineRecall: (lotNumber: string, reason: string) =>
+    request<RecallReport>(`/recall/${encodeURIComponent(lotNumber)}/quarantine`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
   transfers: () => request<WardTransfer[]>("/transfers"),
   createTransfer: (payload: {
     from_location: string;
     to_location: string;
     drug_id: string;
     quantity: number;
-    requested_by: string;
   }) =>
     request<WardTransfer>("/transfers", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  advanceTransfer: (id: string, actor: string) =>
+  advanceTransfer: (id: string) =>
     request<WardTransfer>(`/transfers/${id}/advance`, {
       method: "POST",
-      body: JSON.stringify({ actor }),
+      body: JSON.stringify({ co_signer: null }),
     }),
   prescriptions: () => request<Prescription[]>("/prescriptions"),
-  advancePrescription: (id: string, actor: string, coSigner?: string) =>
+  createPrescription: (payload: {
+    patient_hn: string;
+    patient_name: string;
+    visit_type: string;
+    ward_code: string | null;
+    coverage_scheme: string;
+    allergies: string[];
+    items: Array<{
+      drug_id: string;
+      quantity: number;
+      dosage_instruction: string;
+    }>;
+  }) =>
+    request<Prescription>("/prescriptions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  advancePrescription: (id: string, coSigner?: string) =>
     request<Prescription>(`/prescriptions/${id}/advance`, {
       method: "POST",
-      body: JSON.stringify({ actor, co_signer: coSigner || null }),
+      body: JSON.stringify({ co_signer: coSigner || null }),
     }),
+  complianceReport: () => request<ComplianceReport>("/reports/compliance"),
   auditLogs: () => request<AuditLogResponse>("/audit-logs"),
   packages: () => request<PackageTier[]>("/packages"),
 };
