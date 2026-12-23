@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Map as MapIcon,
   PackageCheck,
   Pill,
   Plus,
@@ -25,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api";
+import { DrugMapView } from "./components/DrugMapView";
 import type {
   AuditLogResponse,
   AuthUser,
@@ -49,6 +51,7 @@ import type {
 type Tab =
   | "workbench"
   | "dashboard"
+  | "map"
   | "dispensing"
   | "patients"
   | "register"
@@ -960,6 +963,11 @@ export default function App() {
           icon: <ArrowLeftRight size={17} />,
           count: dashboard?.active_transfers || undefined,
         },
+        {
+          id: "map",
+          label: "แผนที่ติดตามยา",
+          icon: <MapIcon size={17} />,
+        },
       ],
     },
     {
@@ -1322,6 +1330,18 @@ export default function App() {
                 )}
               </div>
             </>
+          )}
+
+          {tab === "map" && (
+            <DrugMapView
+              drugs={drugs}
+              lots={lots}
+              transfers={transfers}
+              prescriptions={prescriptions}
+              onGoTransfers={() => setTab("transfers")}
+              onGoDispensing={() => setTab("dispensing")}
+              onGoLots={() => setTab("lots")}
+            />
           )}
 
           {tab === "dashboard" && dashboard && (
