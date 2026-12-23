@@ -456,3 +456,36 @@ pub struct CreatePrescriptionRequest {
     pub allergies: Vec<String>,
     pub items: Vec<CreatePrescriptionItemInput>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatientDispenseRecord {
+    pub rx_id: Uuid,
+    pub rx_no: String,
+    pub created_at: DateTime<Utc>,
+    pub status: RxStatus,
+    pub visit_type: String,
+    pub ward_code: Option<String>,
+    pub drug_name: String,
+    pub generic_name: String,
+    pub quantity: u32,
+    pub dosage_instruction: String,
+    pub lot_number: Option<String>,
+    pub dispensed_by: Option<String>,
+    pub co_signer: Option<String>,
+    pub requires_dual_signoff: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatientRegistryEntry {
+    pub patient_hn: String,
+    pub patient_name: String,
+    pub coverage_scheme: String,
+    pub last_visit_type: String,
+    pub last_ward_code: Option<String>,
+    pub allergies: Vec<String>,
+    pub total_prescriptions: usize,
+    pub total_units_dispensed: u32,
+    pub has_controlled_or_had: bool,
+    pub last_visit_at: DateTime<Utc>,
+    pub dispense_history: Vec<PatientDispenseRecord>,
+}

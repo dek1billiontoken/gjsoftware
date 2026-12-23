@@ -12,7 +12,7 @@ use crate::{
     models::{
         AuditLogEntry, BarcodeLookupResult, ComplianceReport, ControlledDispenseRecord,
         ControlledSchedule, CreateDrugRequest, CreatePrescriptionRequest, CreateTransferRequest,
-        DashboardSummary, DrugLot, DrugMaster, LotStatus, NearExpiryLotView, PackageTier,
+        DashboardSummary, DrugLot, DrugMaster, LotStatus, NearExpiryLotView, PackageTier, PatientDispenseRecord, PatientRegistryEntry,
         Prescription, PrescriptionItem, RecallLotDetail, RecallPatientExposure, RecallReport,
         ReceiveLotRequest, ReorderSuggestion, RxStatus, SafetyAlert, TransferStatus, WardTransfer,
     },
@@ -321,6 +321,82 @@ impl PharmacyDb {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn list_patient_registry(&self) -> AppResult<Vec<PatientRegistryEntry>> {
+        let prescriptions = self.list_prescriptions()?;
+        let mut by_hn: std::collections::BTreeMap<String, PatientRegistryEntry> =
+            std::collections::BTreeMap::new();
+
+        for rx in prescriptions {
+            let entry = by_hn
+                .entry(rx.patient_hn.clone())
+                .or_insert_with(|| PatientRegistryEntry {
+                    patient_hn: rx.patient_hn.clone(),
+                    patient_name: rx.patient_name.clone(),
+                    coverage_scheme: rx.coverage_scheme.clone(),
+                    last_visit_type: rx.visit_type.clone(),
+                    last_ward_code: rx.ward_code.clone(),
+                    allergies: Vec::new(),
+                    total_prescriptions: 0,
+                    total_units_dispensed: 0,
+                    has_controlled_or_had: false,
+                    last_visit_at: rx.created_at,
+                    dispense_history: Vec::new(),
+                });
+
+            entry.total_prescriptions += 1;
+            if rx.created_at >= entry.last_visit_at {
+                entry.last_visit_at = rx.created_at;
+                entry.patient_name = rx.patient_name.clone();
+                entry.coverage_scheme = rx.coverage_scheme.clone();
+                entry.last_visit_type = rx.visit_type.clone();
+                entry.last_ward_code = rx.ward_code.clone();
+            }
+
+            for allergy in &rx.allergies {
+                let trimmed = allergy.trim();
+                if !trimmed.is_empty()
+                    && !entry
+                        .allergies
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(trimmed))
+                {
+                    entry.allergies.push(trimmed.to_string());
+                }
+            }
+
+            for item in rx.items {
+                entry.total_units_dispensed += item.quantity;
+                if item.requires_dual_signoff {
+                    entry.has_controlled_or_had = true;
+                }
+                entry.dispense_history.push(PatientDispenseRecord {
+                    rx_id: rx.id,
+                    rx_no: rx.rx_no.clone(),
+                    created_at: rx.created_at,
+                    status: rx.status.clone(),
+                    visit_type: rx.visit_type.clone(),
+                    ward_code: rx.ward_code.clone(),
+                    drug_name: item.drug_name,
+                    generic_name: item.generic_name,
+                    quantity: item.quantity,
+                    dosage_instruction: item.dosage_instruction,
+                    lot_number: item.allocated_lot_number,
+                    dispensed_by: rx.dispensed_by.clone(),
+                    co_signer: rx.co_signer.clone(),
+                    requires_dual_signoff: item.requires_dual_signoff,
+                });
+            }
+        }
+
+        let mut list: Vec<PatientRegistryEntry> = by_hn.into_values().collect();
+        for pt in &mut list {
+            pt.dispense_history
+                .sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        }
+        list.sort_by_key(|a| std::cmp::Reverse(a.last_visit_at));
+        Ok(list)
     }
 
     pub fn list_audit_logs(&self) -> AppResult<(bool, Vec<AuditLogEntry>)> {
@@ -1689,6 +1765,38 @@ mod tests {
         assert!(db
             .advance_prescription(rx.id, "pharm1", &UserRole::Pharmacist, None)
             .is_err());
+    }
+
+    #[test]
+    fn patient_registry_aggregates_history_by_hn() {
+        let db = PharmacyDb::open_in_memory().unwrap();
+        let drug_id = db.list_drugs().unwrap()[0].id;
+        db.create_prescription(
+            CreatePrescriptionRequest {
+                patient_hn: "HN6901042".into(),
+                patient_name: "นายสมชาย ใจดี".into(),
+                visit_type: "OPD".into(),
+                ward_code: None,
+                coverage_scheme: "UC".into(),
+                allergies: vec!["Sulfa".into()],
+                items: vec![crate::models::CreatePrescriptionItemInput {
+                    drug_id,
+                    quantity: 12,
+                    dosage_instruction: "1 เม็ด หลังอาหาร".into(),
+                }],
+            },
+            "นพ.ทดสอบ",
+        )
+        .unwrap();
+
+        let registry = db.list_patient_registry().unwrap();
+        let somchai = registry
+            .iter()
+            .find(|p| p.patient_hn == "HN6901042")
+            .expect("patient should be grouped in registry");
+        assert!(somchai.total_prescriptions >= 2);
+        assert!(somchai.allergies.iter().any(|a| a.eq_ignore_ascii_case("Sulfa")));
+        assert!(somchai.dispense_history.len() >= 2);
     }
 
     #[test]

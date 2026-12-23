@@ -96,6 +96,7 @@ async fn main() {
             "/api/prescriptions/:id/advance",
             post(routes::advance_prescription),
         )
+        .route("/api/patients", get(routes::list_patients))
         .route("/api/reports/compliance", get(routes::compliance_report))
         .route("/api/audit-logs", get(routes::list_audit_logs))
         .route("/api/packages", get(routes::list_packages))
@@ -104,7 +105,7 @@ async fn main() {
         .with_state(state);
 
     let addr: SocketAddr = bind_addr.parse().expect("invalid GJ_BIND_ADDR");
-    println!("GJSoftware Hospital Pharmacy API v0.5 (DLP + PDPA) listening on http://{addr}");
+    println!("GJSoftware Hospital Pharmacy API v0.7 (Patient Registry + DLP + PDPA) listening on http://{addr}");
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await

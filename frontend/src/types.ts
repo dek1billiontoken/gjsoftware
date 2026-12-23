@@ -236,3 +236,34 @@ export interface ExportAuditResponse {
   watermark: string;
   exported_at: string;
 }
+
+export interface PatientDispenseRecord {
+  rx_id: string;
+  rx_no: string;
+  created_at: string;
+  status: RxStatus;
+  visit_type: string;
+  ward_code: string | null;
+  drug_name: string;
+  generic_name: string;
+  quantity: number;
+  dosage_instruction: string;
+  lot_number: string | null;
+  dispensed_by: string | null;
+  co_signer: string | null;
+  requires_dual_signoff: boolean;
+}
+
+export interface PatientRegistryEntry {
+  patient_hn: string;
+  patient_name: string;
+  coverage_scheme: string;
+  last_visit_type: string;
+  last_ward_code: string | null;
+  allergies: string[];
+  total_prescriptions: number;
+  total_units_dispensed: number;
+  has_controlled_or_had: boolean;
+  last_visit_at: string;
+  dispense_history: PatientDispenseRecord[];
+}
